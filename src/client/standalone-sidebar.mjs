@@ -53,6 +53,22 @@ function NavRow({ item, active, badge, onClick }) {
   )
 }
 
+function ChildRow({ item, active, badge, onClick }) {
+  return h('button', {
+    type: 'button', onClick,
+    style: {
+      width: '100%', height: 30, padding: '0 8px', border: 'none', borderRadius: 8,
+      background: active ? S.active : 'transparent', color: active ? S.activeText : S.text,
+      display: 'flex', alignItems: 'center', gap: 8, font: `${active ? 600 : 500} 12px ${S.font}`,
+      cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit',
+    },
+  },
+    h('span', { style: { display: 'inline-flex', width: 16, color: active ? S.activeText : S.muted } }, h(NavIcon, { kind: item.icon })),
+    h('span', { style: { flex: '1 1 auto' } }, item.label),
+    badge ? h('span', { style: { minWidth: 18, height: 17, padding: '0 5px', borderRadius: 8, background: active ? 'rgba(10,132,255,.22)' : 'rgba(60,60,67,.10)', color: active ? S.activeText : S.muted, font: `600 10px ${S.font}`, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, String(badge)) : null,
+  )
+}
+
 function projectRows(state) {
   const rows = []
   for (const workspace of state?.workspaces ?? []) {
@@ -84,37 +100,40 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
     },
   },
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 9, padding: '0 8px 10px' } },
-      h('span', { style: { width: 26, height: 26, borderRadius: 8, background: 'linear-gradient(145deg, #0a84ff, #5e5ce6)', display: 'grid', placeItems: 'center', color: '#fff', fontWeight: 700, fontSize: 13 } }, '⌘'),
+      h('span', { style: { width: 28, height: 28, borderRadius: 8, background: 'linear-gradient(145deg, #0a84ff, #5e5ce6)', display: 'grid', placeItems: 'center', color: '#fff' } },
+        h('svg', { width: 20, height: 20, viewBox: '0 0 40 40', fill: 'none', stroke: '#fff', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: 'M10 12l8 8-8 8M19 12l8 8-8 8' }))),
       h('div', { style: { display: 'flex', flexDirection: 'column' } },
         h('span', { style: { font: `650 13px ${S.font}`, color: T.text } }, 'DevHub'),
         h('span', { style: { font: `400 10px ${S.font}`, color: S.muted } }, '开发工作站'),
       ),
     ),
-    h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-      NAV.map((item) => h(NavRow, {
-        key: item.id, item, active: tab === item.id,
-        badge: item.id === 'flows' ? counts.flows : item.id === 'sessions' ? counts.sessions : null,
-        onClick: () => onTab(item.id),
-      }))),
-    h('div', { style: { padding: '12px 10px 5px', font: `600 10px ${S.font}`, color: S.muted, letterSpacing: '.06em', textTransform: 'uppercase' } }, '项目'),
+    h('div', { style: { padding: '10px 10px 5px', font: `600 10px ${S.font}`, color: S.muted, letterSpacing: '.06em', textTransform: 'uppercase' } }, '项目'),
     h('div', { style: { flex: '1 1 auto', minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 2 } },
-      rows.length ? rows.map((row) => h('button', {
-        key: `${row.kind}:${row.id}`,
-        type: 'button',
-        disabled: switching,
-        onClick: () => onSelectTarget(row),
-        style: {
-          width: '100%', minHeight: 38, padding: '5px 9px', border: 'none', borderRadius: 9,
-          background: row.active ? S.active : 'transparent', color: row.active ? S.activeText : S.text,
-          display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', cursor: switching ? 'wait' : 'pointer', fontFamily: 'inherit',
+      rows.length ? rows.map((row) => h('div', { key: `${row.kind}:${row.id}` },
+        h('button', {
+          type: 'button',
+          disabled: switching,
+          onClick: () => onSelectTarget(row),
+          style: {
+            width: '100%', minHeight: 38, padding: '5px 9px', border: 'none', borderRadius: 9,
+            background: row.active ? S.active : 'transparent', color: row.active ? S.activeText : S.text,
+            display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', cursor: switching ? 'wait' : 'pointer', fontFamily: 'inherit',
+          },
         },
-      },
-        h('span', { style: { width: 18, height: 18, borderRadius: 5, background: row.active ? 'rgba(10,132,255,.18)' : 'rgba(60,60,67,.08)', display: 'grid', placeItems: 'center', fontSize: 10, color: row.active ? S.activeText : S.muted } }, row.kind === 'workspace' ? '▣' : '◈'),
-        h('span', { style: { minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column' } },
-          h('span', { style: { font: `${row.active ? 600 : 500} 12px ${S.font}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
-          h('span', { style: { font: `400 10px ${S.font}`, color: row.active ? 'rgba(10,132,255,.8)' : S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.sub),
+          h('span', { style: { width: 18, height: 18, borderRadius: 5, background: row.active ? 'rgba(10,132,255,.18)' : 'rgba(60,60,67,.08)', display: 'grid', placeItems: 'center', fontSize: 10, color: row.active ? S.activeText : S.muted } }, row.kind === 'workspace' ? '▣' : '◈'),
+          h('span', { style: { minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column' } },
+            h('span', { style: { font: `${row.active ? 600 : 500} 12px ${S.font}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
+            h('span', { style: { font: `400 10px ${S.font}`, color: row.active ? 'rgba(10,132,255,.8)' : S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.sub),
+          ),
+          row.active ? h('span', { style: { color: S.activeText, fontSize: 12 } }, '✓') : h('span', { style: { color: S.muted, fontSize: 11 } }, '›'),
         ),
-        row.active ? h('span', { style: { color: S.activeText, fontSize: 12 } }, '✓') : null,
+        row.active ? h('div', { style: { margin: '2px 0 5px 26px', paddingLeft: 6, borderLeft: `1px solid ${S.border}`, display: 'flex', flexDirection: 'column', gap: 1 } },
+          NAV.map((item) => h(ChildRow, {
+            key: item.id, item, active: tab === item.id,
+            badge: item.id === 'flows' ? counts.flows : item.id === 'sessions' ? counts.sessions : null,
+            onClick: () => onTab(item.id),
+          }))) : null,
       )) : h('div', { style: { padding: '8px 10px', font: `400 11px ${S.font}`, color: S.muted } }, '还没有项目'),
     ),
     h('div', { style: { display: 'flex', gap: 6, margin: '4px 6px 0' } },

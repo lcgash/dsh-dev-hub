@@ -6224,7 +6224,6 @@ export function DevHubPage({ ctx }) {
     },
       // 左：品牌 + 标题
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, overflow: 'hidden' } },
-        h(BrandMark, { size: 30, tone: T.brand, accent: T.brand }),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
           h('div', { style: styles.pageTitle }, '开发工作站'),
           h('div', {
