@@ -692,7 +692,7 @@ function fileRepoOf(file) {
   return String(file?.repoName ?? (file?.repo ? repoBaseName(file.repo) : ''))
 }
 
-export function ItemEditor({ item, ctx, repoPath = '', pendingQuestions = [], pendingApprovals = [], onPendingRefresh, onBack, onSaved, onContext, onLaunch, session, onOpenSession, onUnbindSession, onDeleted, onEditingChange }) {
+export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', pendingQuestions = [], pendingApprovals = [], onPendingRefresh, onBack, onSaved, onContext, onLaunch, session, onOpenSession, onUnbindSession, onDeleted, onEditingChange }) {
   const [draft, setDraft] = useState(item)
   const [busy, setBusy] = useState(false)
   // 开启/继续/更换开发会话：建会话、发 Context Pack、绑定都要几秒，期间按钮必须锁住并转圈，
@@ -723,7 +723,7 @@ export function ItemEditor({ item, ctx, repoPath = '', pendingQuestions = [], pe
   const [branchMode, setBranchMode] = useState('current')
   const [branchName, setBranchName] = useState('')
   // 详情页局部状态：当前页签 + 当前唯一展开的编辑区（一次只编辑一处）+ 编辑前快照（取消时回滚）
-  const [tab, setTab] = useState('overview')
+  const [tab, setTab] = useState(initialTab)
   const [clockNow, setClockNow] = useState(() => Date.now())
   useEffect(() => {
     if (draft?.workflow?.intent === 'analysis' && ['review', 'test'].includes(tab)) setTab('overview')
@@ -3048,7 +3048,22 @@ export function ItemEditor({ item, ctx, repoPath = '', pendingQuestions = [], pe
 
   /** 审核员卡片里的“实时动态”：最新回复 + 正在执行的工具，不要求用户跳会话。 */
   function renderReviewerProgress(reviewer) {
-    if (!reviewer?.sessionId) return null
+    // 外部引擎（Claude/Codex/Pi）是一次性 CLI 调用，没有独立子会话 sessionId；
+    // 不能因此显示「审核会话：—」或什么都不显示，否则评审中看起来像卡死了。
+    if (!reviewer?.sessionId) {
+      if (reviewer?.status !== 'pending' || !reviewer?.external) return null
+      const started = Date.parse(reviewer.dispatchedAt ?? '')
+      const seconds = Number.isFinite(started) ? Math.max(0, Math.round((Date.now() - started) / 1000)) : null
+      const engine = reviewer.engine === 'claude' ? 'Claude Code' : reviewer.engine === 'codex' ? 'Codex' : reviewer.engine === 'pi' ? 'Pi' : '外部引擎'
+      return h('div', { style: { ...styles.infoCard, marginTop: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 } },
+          h(Spinner, { size: 10, tone: 'accent' }),
+          h('span', { style: { fontSize: T.font.xs, fontWeight: 600, color: T.brand } }, '评审进行中'),
+          h('span', { style: { ...styles.sectionHint, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            `${engine} 一次性评审会话，返回后自动落结论${seconds !== null ? ` · 已运行 ${seconds}s` : ''}`),
+        ),
+      )
+    }
     const progress = reviewerProgress[reviewer.id]
     if (!progress) return null
     const items = (progress.items ?? []).filter((item) => item && (item.kind === 'assistant' || item.kind === 'tool'))
@@ -3093,7 +3108,9 @@ export function ItemEditor({ item, ctx, repoPath = '', pendingQuestions = [], pe
       !reviewer.error && reviewer.status === 'pending' ? renderReviewerProgress(reviewer) : null,
       reviewer.summary
         ? h('div', { style: { whiteSpace: 'pre-wrap', color: T.text2, fontSize: T.font.base, lineHeight: T.line, marginTop: 6 } }, reviewer.summary)
-        : (!reviewer.error && reviewer.status === 'pending' ? h('div', { style: styles.sectionHint }, '等待审核员返回结论…') : null),
+        : (!reviewer.error && reviewer.status === 'pending'
+          ? h('div', { style: styles.sectionHint }, reviewer.sessionId ? '等待审核员返回结论…' : (reviewer.external ? '评审返回后自动落结论；异常会显式标出，不会永久等待。' : '等待审核员返回结论…'))
+          : null),
       reviewer.direction ? h('div', { style: { ...styles.infoCard, marginTop: 6 } }, `方向建议：${reviewer.direction}`) : null,
       reviewer.findings.length
         ? h('ul', { style: { margin: '8px 0 0', paddingLeft: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 4 } },
@@ -3120,7 +3137,9 @@ export function ItemEditor({ item, ctx, repoPath = '', pendingQuestions = [], pe
                 onClick: () => onOpenSession?.(reviewer.sessionId),
               }, reviewer.sessionId))
               : `审核会话：${reviewer.sessionId}（已结束）`)
-            : '审核会话：—'),
+            : (reviewer.status === 'pending' && reviewer.external
+              ? `评审方式：${reviewer.engine === 'claude' ? 'Claude Code' : reviewer.engine === 'codex' ? 'Codex' : reviewer.engine === 'pi' ? 'Pi' : '外部引擎'} 一次性会话（无独立子会话）`
+              : (reviewer.status === 'pending' ? '审核会话：启动中…' : '审核会话：—'))),
         reviewer.elapsedMs ? `耗时 ${Math.round(reviewer.elapsedMs / 1000)}s` : null,
         reviewer.finishedAt ? `返回于 ${fmtTime(reviewer.finishedAt)}` : null,
       ),

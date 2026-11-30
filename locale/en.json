@@ -1602,7 +1602,10 @@
     "添加中…": "Adding...",
     "添加": "Add",
     "工作站正在处理这条补充…": "The workstation is processing this follow-up…",
-    "还没有问答记录": "No Q&A yet"
+    "还没有问答记录": "No Q&A yet",
+    "评审返回后自动落结论；异常会显式标出，不会永久等待。": "The verdict is written when the review returns; failures are explicit rather than waiting forever.",
+    "审核会话：启动中…": "Review session: starting…",
+    "外部引擎": "External engine"
   },
   "templates": {
     "你是由 DevHub 开发工作站启动的{value1}开发会话。开发流程：{value2}{value3}。": "You are a {value1}development session started by the DevHub workstation. Flow: {value2}{value3}.",
@@ -2113,7 +2116,10 @@
     "成员库分析结果（{count}）": "Repository analysis results ({count})",
     "分析说明：{notes}": "Analysis notes: {notes}",
     "还有 {count} 个关键词命中未展示（候选过多，已截断）；可以缩小描述或按目录拆分分析。": "{count} more keyword matches are hidden (candidate list truncated). Narrow the description or analyze by directory.",
-    "切换项目失败：{value1}": "Failed to switch project: {value1}"
+    "切换项目失败：{value1}": "Failed to switch project: {value1}",
+    "{value1} 一次性评审会话，返回后自动落结论{value2}": "{value1} one-shot review session; the verdict is written when it returns{value2}",
+    " · 已运行 {value1}s": " · running {value1}s",
+    "评审方式：{value1} 一次性会话（无独立子会话）": "Review mode: {value1} one-shot session (no child session)"
   },
   "templateValues": {
     "通过": "passed",
