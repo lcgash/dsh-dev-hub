@@ -1718,7 +1718,16 @@
     "最重要的一步：先把需求澄清到方案、验收和风险都明确，再确认开工。不要跳过方案直接写代码。": "The most important step: clarify requirements into a plan, acceptance and risks before starting. Do not skip the plan and jump into code.",
     "中间这条“从需求到方案”的路径是最重要的；先把它走完，再进入开发。": "The middle path from requirement to plan matters most; finish it before development.",
     "开始：添加项目": "Start: add a project",
-    "收尾：继续推进": "Finish: continue"
+    "收尾：继续推进": "Finish: continue",
+    "把任务、约束、证据写成一个目录，工作引擎读文件开工。": "Task, constraints and evidence live in one folder; the work engine reads it before starting.",
+    "你继续用熟悉的开发引擎写代码。DevHub 负责范围、上下文、独立评审、测试证据和最后的报告。": "Keep coding with your familiar work engine. DevHub owns scope, context, independent review, test evidence and the final report.",
+    "绑定当前工作引擎": "Bind the current work engine",
+    "DevHub 不内置模型，也不保存引擎凭据；它调用当前宿主可用的工作引擎。": "DevHub bundles no model and stores no engine credentials; it uses the work engines available in the current host.",
+    "工作引擎": "Work engines",
+    "当前 DSH 宿主可用": "Available in this DSH host",
+    "独立版不提供 DSH 进程内引擎": "The standalone host has no in-process DSH engine",
+    "运行环境": "Runtime",
+    "当前没有可用的工作引擎：仍可先建项目，但无法开启开发会话。安装或启用引擎后回到这里点「重新检测」。": "No work engine is available: you can still add a project, but cannot start a dev session. Install/enable an engine, then click \"Check again\"."
   },
   "templates": {
     "兼容：{value1}": "Compatibility: {value1}",

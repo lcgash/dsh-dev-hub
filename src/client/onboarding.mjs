@@ -131,12 +131,12 @@ function CapabilityRow({ label, detail, ok, pending = false }) {
 function StepIntro({ onNext, onSkip }) {
   const features = [
     { kind: 'scope', title: '先定范围', text: '说清楚这次改什么、不改什么；溢出改动不会被混进来。' },
-    { kind: 'context', title: '统一上下文', text: '把任务、约束、证据写成一个目录，Claude 读文件开工。' },
+    { kind: 'context', title: '统一上下文', text: '把任务、约束、证据写成一个目录，工作引擎读文件开工。' },
     { kind: 'review', title: '评审与证据', text: '独立评审、测试记录、交付报告，不让“做完了”只是一句话。' },
   ]
   return h('div', { key: 'intro', className: 'devhub-onboarding-step' },
     h(BrandMark, null),
-    h('div', { style: { marginTop: 24, font: `600 12px/1 ${M.font}`, letterSpacing: '.08em', color: M.accent, textTransform: 'uppercase' } }, 'DevHub for Claude Code'),
+    h('div', { style: { marginTop: 24, font: `600 12px/1 ${M.font}`, letterSpacing: '.08em', color: M.accent, textTransform: 'uppercase' } }, 'DevHub · 本地开发工作站'),
     h('h1', {
       style: {
         margin: '10px 0 0', font: `700 clamp(34px, 5vw, 46px)/1.08 ${M.font}`,
@@ -145,7 +145,7 @@ function StepIntro({ onNext, onSkip }) {
     }, '把一句话需求，做成可交付的流程。'),
     h('p', {
       style: { margin: '14px 0 0', font: `400 16px/1.55 ${M.font}`, color: M.secondary, maxWidth: 560 },
-    }, '你继续用 Claude Code 写代码。DevHub 负责范围、上下文、独立评审、测试证据和最后的报告。'),
+    }, '你继续用熟悉的开发引擎写代码。DevHub 负责范围、上下文、独立评审、测试证据和最后的报告。'),
     h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginTop: 30 } },
       features.map((feature) => h('div', {
         key: feature.kind,
@@ -179,7 +179,7 @@ function CoreFlow() {
     { icon: '✦', title: '需求澄清', hint: '目标 / 边界 / 验收' },
     { icon: '▤', title: '技术方案', hint: '方案 / 风险 / 回滚' },
     { icon: '☰', title: '开发计划', hint: '步骤 / 估算 / 门禁' },
-    { icon: '▶', title: '确认开工', hint: '绑定 Claude Code' },
+    { icon: '▶', title: '确认开工', hint: '绑定当前工作引擎' },
   ]
   return h('div', {
     style: {
@@ -231,15 +231,20 @@ function StepEnvironment({ capabilities, loading, error, onLoad, onNext, onBack 
   return h('div', { key: 'environment', className: 'devhub-onboarding-step' },
     h('div', { style: { font: `600 12px ${M.font}`, letterSpacing: '.08em', color: M.accent, textTransform: 'uppercase' } }, '第 3 步 · 本机能力'),
     h('h1', { style: { margin: '10px 0 0', font: `700 clamp(30px, 4.5vw, 40px)/1.1 ${M.font}`, letterSpacing: '-0.03em', color: M.text } }, '先确认这台电脑能不能开工。'),
-    h('p', { style: { margin: '12px 0 0', font: `400 15px/1.55 ${M.font}`, color: M.secondary } }, 'DevHub 不内置模型，也不保存 Claude 凭据；它调用你已经登录的本机 CLI。'),
+    h('p', { style: { margin: '12px 0 0', font: `400 15px/1.55 ${M.font}`, color: M.secondary } }, 'DevHub 不内置模型，也不保存引擎凭据；它调用当前宿主可用的工作引擎。'),
     h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 24 } },
+      h('div', { style: { font: `600 10px ${M.font}`, color: M.tertiary, letterSpacing: '.06em', textTransform: 'uppercase' } }, '工作引擎'),
+      h(CapabilityRow, { label: 'DSH 原生会话', detail: loading ? '正在检测…' : (engines.dsh ? '当前 DSH 宿主可用' : '独立版不提供 DSH 进程内引擎'), ok: Boolean(engines.dsh), pending: loading }),
       h(CapabilityRow, { label: 'Claude Code', detail: loading ? '正在检测…' : (error ? `检测失败：${error}` : (engines.claude ? '已安装，可用于开发 / 澄清 / 评审' : '未检测到 claude 命令')), ok: Boolean(engines.claude), pending: loading }),
+      engines.codex ? h(CapabilityRow, { label: 'Codex', detail: '已安装，可用于开发 / 澄清 / 评审', ok: true }) : null,
+      engines.pi ? h(CapabilityRow, { label: 'Pi', detail: '已安装，可用于开发 / 澄清 / 评审', ok: true }) : null,
+      h('div', { style: { font: `600 10px ${M.font}`, color: M.tertiary, letterSpacing: '.06em', textTransform: 'uppercase', marginTop: 6 } }, '运行环境'),
       h(CapabilityRow, { label: 'Node.js', detail: capabilities?.runtime?.node ? `当前 ${capabilities.runtime.node}` : '由 DevHub 服务进程提供', ok: Boolean(capabilities?.runtime?.node || !loading) }),
       h(CapabilityRow, { label: 'Git', detail: loading ? '正在检测…' : (capabilities?.runtime?.git ? '已安装，可创建独立工作区' : '未检测到 git'), ok: Boolean(capabilities?.runtime?.git), pending: loading }),
     ),
-    !engines.claude && !loading
+    !loading && !engines.dsh && !engines.claude && !engines.codex && !engines.pi
       ? h('div', { style: { marginTop: 14, padding: '12px 14px', borderRadius: 12, background: 'rgba(255,149,0,.10)', color: '#8a4b00', font: `400 12px/1.6 ${M.font}` } },
-        '没有 Claude Code 也能先建项目，但无法开启开发会话。安装并登录后回到这里点「重新检测」。')
+        '当前没有可用的工作引擎：仍可先建项目，但无法开启开发会话。安装或启用引擎后回到这里点「重新检测」。')
       : null,
     error ? h('div', { style: { marginTop: 12, font: `400 12px ${M.font}`, color: M.danger } }, error) : null,
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 28, flexWrap: 'wrap' } },
