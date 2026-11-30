@@ -8,6 +8,7 @@ import { useState } from 'react'
 import { h } from './i18n.mjs'
 import { API } from '../shared/api.mjs'
 import { T, api, errorText, styles } from './common.mjs'
+import { askConfirm } from './confirm.mjs'
 
 const S = {
   width: 'var(--devhub-sidebar-width, 248px)',
@@ -70,7 +71,7 @@ function projectRows(state) {
   return rows
 }
 
-export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProject, switching = false, counts = {} }) {
+export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProject, onManageProjects, switching = false, counts = {} }) {
   const rows = projectRows(state)
   return h('aside', {
     className: 'devhub-sidebar',
@@ -116,10 +117,16 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
         row.active ? h('span', { style: { color: S.activeText, fontSize: 12 } }, '✓') : null,
       )) : h('div', { style: { padding: '8px 10px', font: `400 11px ${S.font}`, color: S.muted } }, '还没有项目'),
     ),
-    h('button', {
-      type: 'button', onClick: onNewProject,
-      style: { height: 32, margin: '4px 6px 0', border: `1px solid ${T.borderSoft}`, borderRadius: 9, background: T.surface, color: T.text2, font: `500 12px ${S.font}`, cursor: 'pointer', fontFamily: 'inherit' },
-    }, '+ 添加项目'),
+    h('div', { style: { display: 'flex', gap: 6, margin: '4px 6px 0' } },
+      h('button', {
+        type: 'button', onClick: onManageProjects,
+        style: { flex: '1 1 0', height: 32, border: `1px solid ${T.borderSoft}`, borderRadius: 9, background: T.surface, color: T.text2, font: `500 12px ${S.font}`, cursor: 'pointer', fontFamily: 'inherit' },
+      }, '管理项目'),
+      h('button', {
+        type: 'button', onClick: onNewProject,
+        style: { flex: '1 1 0', height: 32, border: `1px solid ${T.brandBorder}`, borderRadius: 9, background: T.brandSoft, color: T.brand, font: `500 12px ${S.font}`, cursor: 'pointer', fontFamily: 'inherit' },
+      }, '+ 添加项目'),
+    ),
   )
 }
 
@@ -216,6 +223,95 @@ export function StandaloneProjectModal({ state, onDone, onClose }) {
           h('button', { type: 'submit', disabled: busy, style: { height: 34, padding: '0 16px', border: 'none', borderRadius: 9, background: T.brand, color: '#fff', fontWeight: 600, cursor: busy ? 'wait' : 'pointer', fontFamily: 'inherit' } }, busy ? '添加中…' : (mode === 'repo' ? '添加项目' : '创建多库项目')),
         ),
       ),
+    ),
+  )
+}
+
+/** 统一的项目管理菜单：编辑/移除多库项目、移除单库登记；只改本机 profile，不动磁盘。 */
+export function StandaloneProjectManager({ state, onDone, onClose }) {
+  const [editing, setEditing] = useState(null)
+  const [name, setName] = useState('')
+  const [paths, setPaths] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const workspaces = state?.workspaces ?? []
+  const cards = state?.profile?.repoCards ?? (state?.profile?.repos ?? []).map((path) => ({ path }))
+  const activeWorkspace = state?.workspace?.id ?? null
+
+  function startEdit(workspace) {
+    setEditing(workspace)
+    setName(workspace.name ?? '')
+    setPaths((workspace.repos ?? []).join('\n'))
+    setError('')
+  }
+  async function saveEdit(event) {
+    event.preventDefault()
+    if (!name.trim()) { setError('请填写多库项目名称'); return }
+    const repos = paths.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    if (repos.length < 2) { setError('多库项目至少需要 2 个不同的代码库'); return }
+    setBusy(true); setError('')
+    try {
+      const body = await api(API.workspaces, { method: 'POST', body: JSON.stringify({ action: 'update', id: editing.id, name: name.trim(), repos }) })
+      onDone(body?.state ?? await api(API.state))
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+  async function removeWorkspace(workspace) {
+    if (!(await askConfirm({ title: '移除多库项目', tone: 'danger', message: `从本机移除「${workspace.name}」？只删分组登记，不动成员库代码与流程台账。` }))) return
+    setBusy(true); setError('')
+    try {
+      const body = await api(API.workspaces, { method: 'POST', body: JSON.stringify({ action: 'remove', id: workspace.id }) })
+      onDone(body?.state ?? await api(API.state))
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+  async function removeRepo(card) {
+    const title = card.name || String(card.path ?? '').split(/[\\/]/).filter(Boolean).pop() || card.path
+    if (!(await askConfirm({ title: '移除项目', tone: 'danger', message: `从本机列表移除「${title}」？只删登记，不动磁盘与流程台账。` }))) return
+    setBusy(true); setError('')
+    try {
+      const body = await api(API.removeRepo, { method: 'POST', body: JSON.stringify({ repoPath: card.path }) })
+      onDone(body?.state ?? await api(API.state))
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+
+  const inputStyle = { ...styles.input, height: 38, borderRadius: 10 }
+  return h('div', { role: 'dialog', 'aria-modal': 'true', style: { position: 'fixed', inset: 0, zIndex: 5000, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.28)', backdropFilter: 'blur(8px)' } },
+    h('div', { style: { width: 'min(620px, 94vw)', maxHeight: '82vh', overflow: 'auto', borderRadius: 20, background: T.surface, boxShadow: T.shadowModal, padding: 24, fontFamily: S.font } },
+      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
+        h('div', { style: { font: `650 20px ${S.font}`, color: T.text, letterSpacing: '-.02em' } }, editing ? '编辑多库项目' : '项目管理'),
+        h('button', { type: 'button', onClick: onClose, style: { height: 30, padding: '0 12px', border: `1px solid ${T.border}`, borderRadius: 8, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit' } }, editing ? '返回列表' : '关闭'),
+      ),
+      editing
+        ? h('form', { onSubmit: saveEdit, style: { marginTop: 16, display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('input', { autoFocus: true, value: name, placeholder: '多库项目名称', onChange: (e) => setName(e.target.value), style: inputStyle }),
+          h('textarea', { value: paths, onChange: (e) => setPaths(e.target.value), placeholder: '一行一个成员库绝对路径；至少 2 个', style: { ...styles.textarea, minHeight: 130, borderRadius: 10, fontFamily: 'inherit' } }),
+          error ? h('div', { style: { color: T.danger, fontSize: 12 } }, error) : null,
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+            h('button', { type: 'button', onClick: () => setEditing(null), style: { height: 32, padding: '0 12px', border: `1px solid ${T.border}`, borderRadius: 8, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit' } }, '取消'),
+            h('button', { type: 'submit', disabled: busy, style: { height: 32, padding: '0 14px', border: 'none', borderRadius: 8, background: T.brand, color: '#fff', fontWeight: 600, cursor: busy ? 'wait' : 'pointer', fontFamily: 'inherit' } }, busy ? '保存中…' : '保存成员'),
+          ),
+        )
+        : h('div', { style: { marginTop: 14, display: 'flex', flexDirection: 'column', gap: 14 } },
+          h('div', { style: { font: `600 11px ${S.font}`, color: S.muted, textTransform: 'uppercase', letterSpacing: '.06em' } }, '多库项目'),
+          workspaces.length ? workspaces.map((workspace) => h('div', { key: workspace.id, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12, background: T.surface2 } },
+            h('span', { style: { width: 22, height: 22, borderRadius: 6, background: T.brandSoft, color: T.brand, display: 'grid', placeItems: 'center', fontSize: 11 } }, '▣'),
+            h('div', { style: { minWidth: 0, flex: '1 1 auto' } },
+              h('div', { style: { font: `600 13px ${S.font}`, color: T.text } }, workspace.name),
+              h('div', { style: { font: `400 11px ${S.font}`, color: S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${(workspace.repos ?? []).length} 个成员库 · ${workspace.id === activeWorkspace ? '当前项目' : '点击切换'}`),
+            ),
+            h('button', { type: 'button', onClick: () => startEdit(workspace), style: { height: 28, padding: '0 10px', border: `1px solid ${T.border}`, borderRadius: 7, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit', fontSize: 11 } }, '编辑'),
+            h('button', { type: 'button', disabled: busy, onClick: () => removeWorkspace(workspace), style: { height: 28, padding: '0 10px', border: `1px solid ${T.danger}`, borderRadius: 7, background: T.surface, color: T.danger, cursor: 'pointer', fontFamily: 'inherit', fontSize: 11 } }, '移除'),
+          )) : h('div', { style: { font: `400 12px ${S.font}`, color: S.muted } }, '还没有多库项目'),
+          h('div', { style: { font: `600 11px ${S.font}`, color: S.muted, textTransform: 'uppercase', letterSpacing: '.06em', marginTop: 4 } }, '单库项目'),
+          cards.length ? cards.map((card) => h('div', { key: card.path, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, background: T.surface2 } },
+            h('span', { style: { color: S.muted, fontSize: 12 } }, '◈'),
+            h('div', { style: { minWidth: 0, flex: '1 1 auto' } },
+              h('div', { style: { font: `500 12px ${S.font}`, color: T.text } }, card.name || card.path.split(/[\\/]/).filter(Boolean).pop() || card.path),
+              h('div', { style: { font: `400 10px ${S.font}`, color: S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, card.path),
+            ),
+            h('button', { type: 'button', disabled: busy, onClick: () => removeRepo(card), style: { height: 26, padding: '0 9px', border: `1px solid ${T.danger}`, borderRadius: 7, background: T.surface, color: T.danger, cursor: 'pointer', fontFamily: 'inherit', fontSize: 11 } }, '移除'),
+          )) : h('div', { style: { font: `400 12px ${S.font}`, color: S.muted } }, '还没有单库项目'),
+          error ? h('div', { style: { color: T.danger, fontSize: 12 } }, error) : null,
+        ),
     ),
   )
 }

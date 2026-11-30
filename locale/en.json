@@ -1686,7 +1686,17 @@
     "+ 选择文件夹": "+ Choose folder",
     "或从已登记项目添加：": "Or add a registered project:",
     "成员标识沿用当前本机 profile，不再为每个成员单独填写。": "Member id comes from the local profile; no per-member input.",
-    "创建多库项目": "Create workspace"
+    "创建多库项目": "Create workspace",
+    "打开首次使用引导（预览）": "Open the first-run guide (preview)",
+    "引导": "Guide",
+    "管理项目": "Manage projects",
+    "编辑多库项目": "Edit workspace",
+    "返回列表": "Back to list",
+    "多库项目名称": "Workspace name",
+    "一行一个成员库绝对路径；至少 2 个": "One absolute member path per line; at least 2",
+    "保存成员": "Save members",
+    "还没有多库项目": "No workspace yet",
+    "还没有单库项目": "No single-repo project yet"
   },
   "templates": {
     "兼容：{value1}": "Compatibility: {value1}",
@@ -2218,7 +2228,10 @@
     "已确认实施方案（v{value1}）": "Implementation design confirmed (v{value1})",
     "已登记方案变更 v{value1}；评审/测试结论已作废，需要重新走验证": "Design change recorded (v{value1}); review/test results are invalidated and verification must run again",
     "方案生成降级：{value1}": "Design generation degraded: {value1}",
-    "这条流程还没有方案确认记录。{value1}，建议先生成并确认实施方案。": "This flow has no design confirmation yet. {value1}. Generate and confirm an implementation design before starting."
+    "这条流程还没有方案确认记录。{value1}，建议先生成并确认实施方案。": "This flow has no design confirmation yet. {value1}. Generate and confirm an implementation design before starting.",
+    "从本机移除「{value1}」？只删分组登记，不动成员库代码与流程台账。": "Remove \"{value1}\" from this machine? Only the grouping entry is deleted; member code and flow ledgers stay.",
+    "从本机列表移除「{value1}」？只删登记，不动磁盘与流程台账。": "Remove \"{value1}\" from the local list? Only the registration is deleted; disk files and flow ledgers stay.",
+    "{value1} 个成员库 · {value2}": "{value1} member repositories · {value2}"
   },
   "templateValues": {
     "通过": "passed",

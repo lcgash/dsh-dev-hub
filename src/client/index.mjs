@@ -66,7 +66,7 @@ import { HomeView, SessionBadge, pendingFlowStep, sessionActivity, sessionStageT
 import { DevHubSessionQuick } from './session-entry.mjs'
 import { SessionLogPanel, SessionTimeline } from './session-log.mjs'
 import { ClaudeConsole } from './claude-console.mjs'
-import { StandaloneSidebar, StandaloneProjectModal } from './standalone-sidebar.mjs'
+import { StandaloneSidebar, StandaloneProjectModal, StandaloneProjectManager } from './standalone-sidebar.mjs'
 import { ClaudeTerminal } from './claude-terminal.mjs'
 import { loadAssistThread, saveAssistThread } from './assist-store.mjs'
 import { DevHubBoundary } from './error-boundary.mjs'
@@ -6187,6 +6187,8 @@ export function DevHubPage({ ctx }) {
   // 两种宿主共用同一套应用壳：左侧产品导航 + 内容区。DSH 只是外面多一层宿主侧栏。
   const appShell = true
   const [sidebarProjectOpen, setSidebarProjectOpen] = useState(false)
+  const [projectManagerOpen, setProjectManagerOpen] = useState(false)
+  const [guidePreviewOpen, setGuidePreviewOpen] = useState(false)
 
   async function switchSidebarTarget(row) {
     if (!row || switchingTarget) return
@@ -6303,6 +6305,12 @@ export function DevHubPage({ ctx }) {
           flex: '0 0 auto',
         },
       }, h(HomeGlyph, { size: 15 })),
+      h(Button, {
+        style: { height: 28, padding: '0 10px', fontSize: T.font.xs },
+        title: '打开首次使用引导（预览）',
+        onClick: () => setGuidePreviewOpen(true),
+        children: '引导',
+      }),
       appShell ? null : h(Segmented, {
         // 聊天页属于“需求澄清”流程内部，不再单独占一个顶层页签；
         // 在聊天页时让「需求澄清」保持选中，点击它回草稿工作区。
@@ -6385,6 +6393,7 @@ export function DevHubPage({ ctx }) {
       onTab: setTab,
       onSelectTarget: switchSidebarTarget,
       onNewProject: () => setSidebarProjectOpen(true),
+      onManageProjects: () => setProjectManagerOpen(true),
     }),
     h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } }, page),
     sidebarProjectOpen
@@ -6398,6 +6407,36 @@ export function DevHubPage({ ctx }) {
           setScopeNonce((value) => value + 1)
           setTab('flows')
         },
+      })
+      : null,
+    projectManagerOpen
+      ? h(StandaloneProjectManager, {
+        state: flowList,
+        onClose: () => setProjectManagerOpen(false),
+        onDone: (next) => {
+          setFlowList(next)
+          setFlowsNonce((value) => value + 1)
+          setScopeNonce((value) => value + 1)
+        },
+      })
+      : null,
+    guidePreviewOpen
+      ? h(StandaloneOnboarding, {
+        state: flowList,
+        onPickDirectory: async () => {
+          const ui = ctx?.get?.('uiWorkspace')
+          if (ui?.pickDirectory) return ui.pickDirectory()
+          const body = await api(API.pickDirectory, { method: 'POST', body: '{}' })
+          return body?.path ?? null
+        },
+        onDone: (next) => {
+          markOnboardingDone()
+          setGuidePreviewOpen(false)
+          setFlowList(next)
+          setFlowsNonce((value) => value + 1)
+          setScopeNonce((value) => value + 1)
+        },
+        onSkip: () => setGuidePreviewOpen(false),
       })
       : null,
   )
