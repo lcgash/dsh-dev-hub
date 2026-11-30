@@ -79,6 +79,7 @@ export const T = {
   },
   line: 'var(--devhub-line-height, 1.8)',
   mono: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
+  fontFamily: 'var(--devhub-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", sans-serif)',
   transition: 'all .18s ease',
 }
 
@@ -117,6 +118,7 @@ export const styles = {
     color: T.text,
     fontSize: T.font.base,
     lineHeight: T.line,
+    fontFamily: T.fontFamily,
   },
   pageHeader: {
     display: 'flex',

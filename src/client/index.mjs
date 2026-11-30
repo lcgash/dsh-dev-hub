@@ -18,6 +18,7 @@ import { REVIEWER_ROLES, REVIEW_STATUS_LABELS, REVIEW_STATUS_TONES, STAGE_LABELS
 import { describeReview, reviewAdvancePlan, reviewFailureHint } from '../core/review.mjs'
 import { normalizeAutomation } from '../shared/automation.mjs'
 import { StandaloneOnboarding, isOnboardingDone, markOnboardingDone } from './onboarding.mjs'
+import { installDevHubTheme } from './theme.mjs'
 import { isWeakTitle, requirementStatusLabel } from '../shared/requirement.mjs'
 import { attachmentLabel, isImageAttachment, normalizeAttachments } from '../shared/attachment.mjs'
 
@@ -6141,6 +6142,8 @@ export function DevHubPage({ ctx }) {
 export const inject = ['slots', 'locale']
 
 export function apply(ctx) {
+  // DSH 插件没有自己的 HTML 壳：注入与独立版相同的 macOS 视觉变量。
+  installDevHubTheme()
   // 本地化词典：Host 在运行时读取 locale/*.json 下发，新增语言 = 新增词典文件。
   // 注册完成后 DSH locale 会推进 revision，LocaleProvider 重新渲染子树；
   // 加载失败只退回中文原文并打日志，不让工作站白屏。
