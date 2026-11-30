@@ -5888,7 +5888,6 @@ export function FlowDrawer({ overview, fallbackState, onPick, onClose, switching
   const groups = [
     { key: 'attention', title: '需要你处理', list: items.filter((item) => item.attention) },
     { key: 'running', title: '进行中', list: items.filter((item) => !item.attention && item.status !== 'done') },
-    { key: 'done', title: '已完成', list: items.filter((item) => item.status === 'done') },
   ].filter((group) => group.list.length)
 
   return h('div', {
@@ -5973,7 +5972,7 @@ export function FlowDrawer({ overview, fallbackState, onPick, onClose, switching
           )
         }),
       ))
-      : h('div', { style: styles.sectionHint }, '还没有开发流程'),
+      : h('div', { style: styles.sectionHint }, '所有项目没有进行中的流程；已完成流程不在这里显示。'),
   )
 }
 
@@ -6036,10 +6035,25 @@ export function DevHubPage({ ctx }) {
   // 正在切换的目标 key（切库时抽屉保持打开、行内显示"切换中…"）
   const [switchingTarget, setSwitchingTarget] = useState(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const drawerRef = useRef(null)
   // 小房子按钮的悬停态：默认淡品牌底 + 品牌色屋顶，hover/focus 时反白，明确是「可点」的。
   const [homeHover, setHomeHover] = useState(false)
   const [openFlow, setOpenFlow] = useState(null)
   const [homeNonce, setHomeNonce] = useState(0)
+  useEffect(() => {
+    if (!drawerOpen) return undefined
+    const onDown = (event) => {
+      if (drawerRef.current?.contains(event.target)) return
+      setDrawerOpen(false)
+    }
+    const onKey = (event) => { if (event.key === 'Escape') setDrawerOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [drawerOpen])
 
   useEffect(() => {
     let stop = false

@@ -23,6 +23,12 @@ test('头部/抽屉接入 /overview，并带跨目标切换与「当前」标记
   assert.match(source, /overview\?\.inProgressCount \?\?/)
   assert.match(source, /overview\?\.attentionCount \?\?/)
   assert.match(source, /overview\?\.targetCount \?\?/)
+  // 已完成的流程不再塞进「全部项目」抽屉；只保留 needing/进行中
+  assert.doesNotMatch(source, /key: 'done'/)
+  // 抽屉支持点空白处/Escape 关闭
+  assert.match(source, /drawerRef/)
+  assert.match(source, /document\.addEventListener\('mousedown'/)
+  assert.match(source, /event\.key === 'Escape'/)
 })
 
 test('switchBodyForTarget：多库项目走 workspaceId，单库走 repoPath + 成员名', async () => {
@@ -78,7 +84,8 @@ test('FlowDrawer 渲染：跨目标条目、进行中标记、当前目标徽标
   assert.match(html, /repo-a · 当前/, '当前目标要有明确徽标')
   assert.match(html, /可以跑环境测试/)
   assert.match(html, /开发中…/)
-  assert.match(html, /已完成（1）/)
+  assert.doesNotMatch(html, /已完成流程/)
+  assert.doesNotMatch(html, /已完成（1）/)
 })
 
 test('FlowDrawer：切目标中显示「切换中…」并锁住点击', async () => {

@@ -1727,7 +1727,8 @@
     "当前 DSH 宿主可用": "Available in this DSH host",
     "独立版不提供 DSH 进程内引擎": "The standalone host has no in-process DSH engine",
     "运行环境": "Runtime",
-    "当前没有可用的工作引擎：仍可先建项目，但无法开启开发会话。安装或启用引擎后回到这里点「重新检测」。": "No work engine is available: you can still add a project, but cannot start a dev session. Install/enable an engine, then click \"Check again\"."
+    "当前没有可用的工作引擎：仍可先建项目，但无法开启开发会话。安装或启用引擎后回到这里点「重新检测」。": "No work engine is available: you can still add a project, but cannot start a dev session. Install/enable an engine, then click \"Check again\".",
+    "所有项目没有进行中的流程；已完成流程不在这里显示。": "No flow is in progress across all projects; completed flows are hidden here."
   },
   "templates": {
     "兼容：{value1}": "Compatibility: {value1}",
