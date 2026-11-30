@@ -4755,7 +4755,7 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
   const [state, setState] = useState(null)
   // 独立版首次进入：先给一段 mac 风格的引导，再进入项目初始化。
   // DSH 插件保持原有 SetupForm，不改变插件用户的首屏。
-  const [showOnboarding, setShowOnboarding] = useState(() => Boolean(globalThis.__DEVHUB_STANDALONE__) && !isOnboardingDone())
+  const [showOnboarding, setShowOnboarding] = useState(() => !isOnboardingDone())
   // 多库项目：多库项目（前后端联动）
   const [wsOpen, setWsOpen] = useState(false)
   // null = 新建；否则是正在编辑的多库项目 id
@@ -5492,9 +5492,15 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
   if (state === null) return h('div', { style: styles.wrap }, busy ? '加载 DevHub…' : 'DevHub 尚未加载')
   if (state.needsSetup || !state.repo) {
     // 独立版首次进入走 mac 风格引导；跳过或完成后仍然回到原来的初始化表单。
-    if (globalThis.__DEVHUB_STANDALONE__ && showOnboarding) {
+    if (showOnboarding) {
       return h(StandaloneOnboarding, {
         state,
+        onPickDirectory: async () => {
+          const ui = ctx?.get?.('uiWorkspace')
+          if (ui?.pickDirectory) return ui.pickDirectory()
+          const body = await api(API.pickDirectory, { method: 'POST', body: '{}' })
+          return body?.path ?? null
+        },
         onDone: (next) => {
           markOnboardingDone()
           setShowOnboarding(false)
@@ -6178,7 +6184,8 @@ export function DevHubPage({ ctx }) {
   const runningCount = overview?.runningCount ?? flowItems.filter((item) => isItemRunning(flowList, item)).length
   const targetCount = overview?.targetCount ?? (flowList?.repo ? 1 : 0)
 
-  const standalone = Boolean(globalThis.__DEVHUB_STANDALONE__)
+  // 两种宿主共用同一套应用壳：左侧产品导航 + 内容区。DSH 只是外面多一层宿主侧栏。
+  const appShell = true
   const [sidebarProjectOpen, setSidebarProjectOpen] = useState(false)
 
   async function switchSidebarTarget(row) {
@@ -6234,7 +6241,7 @@ export function DevHubPage({ ctx }) {
         ),
       ),
       // 中：当前项目（流程台账、技能与约束都落在这个目标上；点击回流程页切库）
-      standalone ? null : h('div', { style: { display: 'flex', justifyContent: 'center', minWidth: 0, maxWidth: 560, padding: '0 8px' } },
+      appShell ? null : h('div', { style: { display: 'flex', justifyContent: 'center', minWidth: 0, maxWidth: 560, padding: '0 8px' } },
         flowList
           ? h(RepoScopeBadge, {
             repo: flowList.repo ?? null,
@@ -6296,7 +6303,7 @@ export function DevHubPage({ ctx }) {
           flex: '0 0 auto',
         },
       }, h(HomeGlyph, { size: 15 })),
-      standalone ? null : h(Segmented, {
+      appShell ? null : h(Segmented, {
         // 聊天页属于“需求澄清”流程内部，不再单独占一个顶层页签；
         // 在聊天页时让「需求澄清」保持选中，点击它回草稿工作区。
         value: tab === 'chat' ? 'clarify' : tab,
@@ -6353,7 +6360,7 @@ export function DevHubPage({ ctx }) {
         }))
         : h('div', { style: styles.pageBody }, h(Panel, {
           ctx,
-          hideProjectBar: standalone,
+          hideProjectBar: appShell,
           key: flowsNonce,
           onOpenChat: openChat,
           onOpenClarifications: () => setTab('clarify'),
@@ -6366,7 +6373,6 @@ export function DevHubPage({ ctx }) {
     h(ConfirmHost, { key: 'confirm-host' }),
   )
 
-  if (!standalone) return page
   return h('div', { style: { display: 'flex', height: '100%', minHeight: 0, background: T.bg } },
     h(StandaloneSidebar, {
       state: flowList,
