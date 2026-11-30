@@ -1755,7 +1755,7 @@ test('开发报告：详情新增「报告」页签，ReportView 只在报告页
   assert.match(report, /流程还没完成，报告会随台账更新/)
   // 风格按 prototype-ui-designer：家族表头、渐变统计卡、状态 Tag、等宽数字
   assert.match(report, /#eaedf1/)
-  assert.match(report, /linear-gradient\(135deg/)
+  assert.match(report, /background: T.surface/)
   assert.match(report, /tones\[key\]/)
   assert.match(report, /fontVariantNumeric: 'tabular-nums'/)
 
