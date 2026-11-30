@@ -230,13 +230,15 @@ function runExecutableInput(bin, args, { input = '', cwd, timeout = 0, maxBuffer
 }
 
 /** 用 Claude Code 的一次性 -p 会话跑结构化任务（澄清/评审等只读阶段）。 */
-async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claude', timeoutMs = 0 } = {}) {
+async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claude', timeoutMs = 0, onStarted = null } = {}) {
   const startedAt = Date.now()
   const bin = await claudeBinary()
   const schemaText = schema
     ? `\n\n只输出一个严格 JSON 对象，不要 Markdown/解释。JSON Schema：\n${JSON.stringify(schema)}`
     : ''
-  const args = ['-p', '--output-format', 'json', '--permission-mode', 'plan', '--name', String(label).slice(0, 60)]
+  // stream-json 先发 system/init 事件，里面带真实 session_id；评审还在跑时就能
+  // 把审核会话 id 写回台账，UI 可以通过 JSONL 看实时动态。
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--name', String(label).slice(0, 60)]
   const { stdout, stderr } = await runExecutableInput(bin, args, {
     input: `${String(prompt ?? '')}${schemaText}`,
     cwd: cwd ?? process.cwd(),
@@ -244,20 +246,33 @@ async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claud
     maxBuffer: 16 * 1024 * 1024,
     env: process.env,
   })
+  let sessionId = null
+  let resultEvent = null
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue
+    try {
+      const event = JSON.parse(line)
+      if (!sessionId && event?.session_id) sessionId = String(event.session_id)
+      if (event?.type === 'result') resultEvent = event
+    } catch { /* 非 JSON 行忽略 */ }
+  }
+  if (sessionId && typeof onStarted === 'function') {
+    try { await onStarted({ sessionId, parentSessionId: null }) } catch { /* 写台账失败不影响评审 */ }
+  }
   let outer = null
   try { outer = JSON.parse(String(stdout ?? '')) } catch { outer = null }
   if (outer?.is_error) throw new Error(`Claude 返回错误：${String(outer.result ?? outer.error ?? '').slice(0, 800)}`)
-  const text = String(outer?.result ?? outer?.message ?? stdout ?? '').trim()
-  const value = extractJson(text) ?? extractJson(String(stdout ?? ''))
+  if (resultEvent?.is_error) throw new Error(`Claude 返回错误：${String(resultEvent.result ?? resultEvent.error ?? '').slice(0, 800)}`)
+  const text = String(resultEvent?.result ?? outer?.result ?? outer?.message ?? stdout ?? '').trim()
+  const value = extractJson(text) ?? extractJson(String(resultEvent?.result ?? '')) ?? extractJson(String(stdout ?? ''))
   if (!value) throw new Error(`Claude 没有返回可解析的 JSON：${(text || stderr || '').slice(0, 800)}`)
   return {
     value,
-    sessionId: String(outer?.session_id ?? outer?.sessionId ?? '').trim() || null,
+    sessionId: sessionId ?? (String(outer?.session_id ?? outer?.sessionId ?? '').trim() || null),
     provider: 'claude',
     elapsedMs: Date.now() - startedAt,
   }
 }
-
 async function runCodexJson({ cwd, prompt, schema = null, label = 'devhub-codex', timeoutMs = 0 } = {}) {
   const startedAt = Date.now()
   const bin = await which('codex')
@@ -2061,9 +2076,88 @@ const CLAUDE_BRIDGES = new Map()
 const CLAUDE_TTYS = new Map()
 const TTY_MAX_BYTES = 2 * 1024 * 1024
 
-function ttyShellQuote(value) {
-  return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`
-}
+/**
+ * 无原生依赖的 Unix PTY 桥：
+ * Node 的 stdio 默认是管道（socket/pipe），`script` 会先对它的 stdin 做 tcgetattr，
+ * 于是报 `Operation not supported on socket` 并立即退出。这里让 Python 用 pty.fork
+ * 真正分配 master/slave，再把 master 与 Node 的 stdin/stdout 做双向中继。
+ * Windows 继续用 winpty。
+ */
+const PTY_BRIDGE_SCRIPT = String.raw`
+import errno, fcntl, os, pty, select, signal, struct, sys, termios
+
+if len(sys.argv) < 5:
+    sys.stderr.write("pty bridge: missing arguments\n")
+    sys.exit(2)
+cwd = sys.argv[1]
+cols = int(sys.argv[2])
+rows = int(sys.argv[3])
+command = sys.argv[4:]
+try:
+    os.chdir(cwd)
+except Exception as error:
+    sys.stderr.write("pty bridge: chdir failed: %s\n" % error)
+    sys.exit(1)
+
+try:
+    pid, master = pty.fork()
+except Exception as error:
+    sys.stderr.write("pty bridge: cannot allocate PTY: %s\n" % error)
+    sys.exit(1)
+if pid == 0:
+    try:
+        os.execvp(command[0], command)
+    except Exception as error:
+        sys.stderr.write("pty bridge: exec failed: %s\n" % error)
+        sys.stderr.flush()
+        os._exit(127)
+try:
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+except Exception:
+    pass
+
+def forward(signum, frame):
+    try:
+        os.kill(pid, signum)
+    except ProcessLookupError:
+        pass
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    try:
+        signal.signal(sig, forward)
+    except Exception:
+        pass
+
+stdin_fd = sys.stdin.fileno()
+stdout_fd = sys.stdout.fileno()
+try:
+    while True:
+        ready, _, _ = select.select([master, stdin_fd], [], [])
+        if master in ready:
+            try:
+                data = os.read(master, 65536)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break
+                raise
+            if not data:
+                break
+            os.write(stdout_fd, data)
+        if stdin_fd in ready:
+            data = os.read(stdin_fd, 65536)
+            if not data:
+                break
+            os.write(master, data)
+finally:
+    try:
+        os.close(master)
+    except Exception:
+        pass
+    try:
+        os.waitpid(pid, 0)
+    except Exception:
+        pass
+`
 
 async function createClaudeTty({ repo, item, sessionId }) {
   const bin = await claudeBinary()
@@ -2079,19 +2173,21 @@ async function createClaudeTty({ repo, item, sessionId }) {
   const fullId = String(found.sessionId ?? found.id ?? id)
   const cwd = String(item?.session?.cwd ?? '').trim() || await workRootOf(repo, item)
   if (!(await exists(cwd))) throw new Error(`会话目录不存在：${cwd}`)
-  const command = `stty cols 100 rows 32 2>/dev/null; exec ${ttyShellQuote(bin)} attach ${ttyShellQuote(fullId)}`
-  const script = await which('script')
+  await ensureClaudeWorkspaceTrust(cwd)
   let child
-  if (process.platform === 'darwin') {
-    if (!script) throw new Error('本机缺少 script 命令，无法创建 PTY')
-    child = spawn(script, ['-q', '/dev/null', '/bin/sh', '-c', `exec ${command}`], {
+  if (process.platform === 'win32') {
+    child = spawn(await which('winpty'), ['-c', cwd, bin, 'attach', fullId], {
       cwd, env: process.env, windowsHide: true,
     })
-  } else if (process.platform === 'win32') {
-    child = spawn(await which('winpty'), ['-c', cwd, bin, 'attach', fullId], { cwd, env: process.env, windowsHide: true })
   } else {
-    if (!script) throw new Error('本机缺少 script 命令，无法创建 PTY')
-    child = spawn(script, ['-q', '-c', `exec ${command}`, '/dev/null'], { cwd, env: process.env, windowsHide: true })
+    // 不再用 `script`：Node 的 stdin 是管道，script 会 tcgetattr 失败并立刻退出。
+    // Python 的 pty.fork 才是真正的 master/slave，再把 master 与 stdio 双向中继。
+    const python = await which('python3') ?? await which('python')
+    if (!python) throw new Error('站内 PTY 需要 python3（macOS/Linux）；Windows 请安装 winpty。也可以先用「会话记录」查看')
+    child = spawn(python, ['-u', '-c', PTY_BRIDGE_SCRIPT, cwd, '100', '32', bin, 'attach', fullId], {
+      cwd, env: process.env, windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
   }
   // 防止反复打开/不关弹窗留下太多 PTY
   if (CLAUDE_TTYS.size >= 8) {
@@ -2109,6 +2205,8 @@ async function createClaudeTty({ repo, item, sessionId }) {
     next: 1,
     bytes: 0,
     alive: true,
+    failed: false,
+    failure: '',
     createdAt: Date.now(),
     itemId: item?.id ?? '',
     sessionId: fullId,
@@ -2125,8 +2223,20 @@ async function createClaudeTty({ repo, item, sessionId }) {
     }
   }
   child.stdout?.on('data', push)
-  child.stderr?.on('data', push)
-  child.on('exit', () => { session.alive = false; push('\r\n[会话已结束]\r\n') })
+  child.stderr?.on('data', (data) => {
+    const text = String(data ?? '')
+    if (/pty bridge|tcgetattr|Operation not supported on socket|out of pty|Traceback|no more ptys/i.test(text)) {
+      session.failed = true
+      session.failure = text.trim().slice(0, 400)
+    }
+    push(text)
+  })
+  child.on('exit', () => {
+    session.alive = false
+    // PTY 桥在启动阶段就失败时给出可操作原因，避免只剩一句「会话已结束」
+    if (session.failed && !session.failure) session.failure = 'PTY 启动失败'
+    push('\r\n[会话已结束]\r\n')
+  })
   child.on('error', (error) => { session.alive = false; push(`\r\n[PTY 启动失败：${String(error?.message ?? error)}]\r\n`) })
   child.stdin?.on('error', () => { /* 已退出时忽略 */ })
   CLAUDE_TTYS.set(token, session)
@@ -3956,6 +4066,23 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
               const value = Number(process.env.DEVHUB_EXTERNAL_REVIEW_TIMEOUT_MS)
               return Number.isFinite(value) && value > 0 ? value : 300000
             })(),
+            // Claude stream-json 一拿到 session_id 就回写，UI 可立刻轮询真实 JSONL。
+            onStarted: async ({ sessionId }) => {
+              if (!sessionId) return
+              const latest = await readItemLocal(profile, repo, item.id)
+              if (!latest || latest.workflow?.review?.dispatchedAt !== started.dispatchedAt
+                || latest.workflow?.review?.manualOverrideAt) return
+              const current = latest.workflow?.review
+              if (!current || !Array.isArray(current.reviewers)) return
+              latest.workflow.review = {
+                ...current,
+                reviewers: current.reviewers.map((entry, position) => (position === index
+                  ? { ...entry, sessionId, dispatchedAt: new Date().toISOString() }
+                  : entry)),
+              }
+              saved = latest
+              await saveItem(repo, saved)
+            },
           })
         } catch (externalError) {
           // 独立宿主没有 DSH 进程内 agent：外部评审失败必须显式落 error，
@@ -7241,6 +7368,51 @@ export function createRoutes(ctx) {
         }
       },
     },
+    // 外部审核员是一次性 CLI，台账里没有 DSH sessionId；按 cwd + dispatchedAt
+    // 找到 Claude 正在写的 JSONL，前端就能显示真实 session id 与最近输出。
+    {
+      kind: 'exact',
+      path: API.reviewTranscript,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
+        if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' })
+        try {
+          const profile = await loadProfile()
+          const repo = await activeRepo(profile)
+          if (!repo) throw new Error('尚未选择项目')
+          const item = await readItemLocal(profile, repo, query(req.url, 'id'))
+          if (!item) throw new Error('开发项不存在')
+          const reviewerId = String(query(req.url, 'reviewerId') ?? '').trim()
+          const reviewer = (item.workflow?.review?.reviewers ?? []).find((entry) => entry.id === reviewerId)
+          if (!reviewer) throw new Error('审核员不存在')
+          if (reviewer.engine !== 'claude' || !reviewer.external) {
+            return sendJson(res, 200, { ok: true, found: false, supported: false, reason: '该审核引擎不支持读取实时会话' })
+          }
+          const root = await workRootOf(repo, item)
+          const since = Date.parse(reviewer.dispatchedAt ?? item.workflow?.review?.dispatchedAt ?? '') || 0
+          const found = await findActiveClaudeTranscript(root, since)
+          if (!found) {
+            return sendJson(res, 200, {
+              ok: true, found: false, supported: true,
+              reason: '尚未找到 Claude 会话落盘：可能还在启动，或 CLI 没有写 JSONL',
+            })
+          }
+          const rows = claudeTranscriptFromJsonl(found.text, { limit: 120 })
+          const sliced = rows.slice(-80)
+          return sendJson(res, 200, {
+            ok: true,
+            found: true,
+            supported: true,
+            sessionId: found.path.split(/[/\\]/).pop()?.replace(/\.jsonl$/, '') ?? null,
+            status: reviewer.status,
+            messages: sliced,
+            items: transcriptItemsFromRows(sliced),
+          })
+        } catch (error) {
+          sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    },
     // 澄清/扫描进行中：返回正在跑的 Claude 会话真实记录，前端直接渲染，不要只转圈
     {
       kind: 'exact',
@@ -7285,6 +7457,8 @@ export function createRoutes(ctx) {
               ttyId: token,
               sessionId: session.sessionId,
               alive: session.alive,
+              failed: session.failed === true,
+              failure: session.failure || '',
               next: session.next,
               chunks: session.chunks.filter((chunk) => chunk.seq > after),
             })

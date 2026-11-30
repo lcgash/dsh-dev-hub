@@ -1146,7 +1146,7 @@
     "已确认忽略评审拒绝；可以去「测试与提交」继续环境测试/提交": "Review rejection ignored; you can go to “Test & Submit” to continue with environment tests/submission.",
     "已记录评审调整，但仍有审核员未返回；先处理 pending/重置本轮": "The review adjustment was recorded, but some reviewers have not returned; handle pending reviewers or reset this round first.",
     "审核会话已结束；如果结论没有回写，可重置本轮后重试": "The reviewer session has ended; if the conclusion was not written back, reset this round and retry.",
-    "已收到审核员的最新输出": "Received the reviewer's latest output.",
+    "已收到审核员的最新输出": "Latest reviewer output received",
     "审核会话已启动，等待第一条输出…": "Reviewer session started; waiting for its first output…",
     "审核会话动态": "Reviewer session activity",
     "审核会话：": "Reviewer session: ",
@@ -1562,6 +1562,7 @@
     "我会先分析仓库，列出可能要改的文件与命中行；不确定的地方会问你几个问题（可以跳过）。": "I will first analyze the repository, list files and matching lines that may need changes, and ask a few questions where things are unclear (skippable).",
     "1. 分析仓库，给出候选文件与命中行；2. 不确定的地方向你追问；3. 给出计划（规模/人天/步骤/验收，附依据）；4. 你确认后建流程并开启开发会话。": "1. Analyze the repository and list candidate files with matching lines; 2. Ask about anything unclear; 3. Propose a plan (size/effort/steps/acceptance with rationale); 4. After your confirmation, create the flow and open a development session.",
     "会话记录": "Session log",
+    "改用会话记录": "Use session log",
     "用于本项目的分析、澄清、评审与开发会话": "Used for repository analysis, clarification, review and development sessions in this project",
     "发送后工作站会把文件路径交给会话；模型不支持图片时会明确提示，不会静默丢弃。": "After sending, the workstation passes file paths to the session. If the model cannot accept images, it says so explicitly instead of dropping them.",
     "澄清进行中…（完成后会给出下一轮问题或规格）": "Clarifying… (the next questions or specification will appear when done)",
@@ -1605,9 +1606,15 @@
     "还没有问答记录": "No Q&A yet",
     "评审返回后自动落结论；异常会显式标出，不会永久等待。": "The verdict is written when the review returns; failures are explicit rather than waiting forever.",
     "审核会话：启动中…": "Review session: starting…",
-    "外部引擎": "External engine"
+    "外部引擎": "External engine",
+    "实时会话：": "Live session: ",
+    "等待 CLI 写会话文件…": "Waiting for the CLI to write a session file…",
+    "已找到会话，等待落盘…": "Session found; waiting for its output…",
+    "会话已开始，等待输出…": "Session started; waiting for output…",
+    "正在执行：": "Running: "
   },
   "templates": {
+    "站内 PTY 启动失败：{value1}。可以改用「会话记录」查看 Claude 的实际输出。": "Embedded PTY failed to start: {value1}. Switch to Session log to see Claude's actual output.",
     "你是由 DevHub 开发工作站启动的{value1}开发会话。开发流程：{value2}{value3}。": "You are a {value1}development session started by the DevHub workstation. Flow: {value2}{value3}.",
     "- 目录：{value1}": "- Folder: {value1}",
     "- 入口：{value1}": "- Index: {value1}",
@@ -2119,7 +2126,9 @@
     "切换项目失败：{value1}": "Failed to switch project: {value1}",
     "{value1} 一次性评审会话，返回后自动落结论{value2}": "{value1} one-shot review session; the verdict is written when it returns{value2}",
     " · 已运行 {value1}s": " · running {value1}s",
-    "评审方式：{value1} 一次性会话（无独立子会话）": "Review mode: {value1} one-shot session (no child session)"
+    "评审方式：{value1} 一次性会话（无独立子会话）": "Review mode: {value1} one-shot session (no child session)",
+    "正在执行：{value1}": "Running: {value1}",
+    "实时会话：{value1}": "Live session: {value1}"
   },
   "templateValues": {
     "通过": "passed",

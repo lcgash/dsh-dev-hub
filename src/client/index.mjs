@@ -1472,7 +1472,10 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   useEffect(() => {
     const active = reviewBusy
       || (draft?.workflow?.review?.reviewers ?? []).some((reviewer) => reviewer.status === 'pending')
-    const reviewers = (draft?.workflow?.review?.reviewers ?? []).filter((reviewer) => reviewer.status === 'pending' && reviewer.sessionId)
+    // 有 DSH 子会话的审核员走 sessionLog；外部一次性 CLI 没有 sessionId，
+    // 走 reviewTranscript 去发现 Claude 正在写的 JSONL（真实 session id + 最近输出）。
+    const reviewers = (draft?.workflow?.review?.reviewers ?? [])
+      .filter((reviewer) => reviewer.status === 'pending' && (reviewer.sessionId || reviewer.external))
     if (!active || !draft?.id || !reviewers.length) {
       setReviewerProgress({})
       return undefined
@@ -1482,10 +1485,19 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       const next = {}
       await Promise.all(reviewers.map(async (reviewer) => {
         try {
-          const body = await api(`${API.sessionLog}?itemId=${encodeURIComponent(draft.id)}&sessionId=${encodeURIComponent(reviewer.sessionId)}&limit=16`)
-          if (!stop) next[reviewer.id] = { alive: body.alive, items: body.items ?? [], reason: body.reason ?? null }
+          const body = reviewer.sessionId
+            ? await api(`${API.sessionLog}?itemId=${encodeURIComponent(draft.id)}&sessionId=${encodeURIComponent(reviewer.sessionId)}&limit=16`)
+            : await api(`${API.reviewTranscript}?id=${encodeURIComponent(draft.id)}&reviewerId=${encodeURIComponent(reviewer.id)}`)
+          if (!stop) next[reviewer.id] = {
+            alive: body.alive,
+            found: body.found,
+            supported: body.supported !== false,
+            sessionId: body.sessionId ?? reviewer.sessionId ?? null,
+            items: body.items ?? [],
+            reason: body.reason ?? null,
+          }
         } catch (err) {
-          if (!stop) next[reviewer.id] = { alive: null, items: [], reason: errorText(err) }
+          if (!stop) next[reviewer.id] = { alive: null, found: false, items: [], reason: errorText(err) }
         }
       }))
       if (!stop) setReviewerProgress(next)
@@ -3055,6 +3067,15 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       const started = Date.parse(reviewer.dispatchedAt ?? '')
       const seconds = Number.isFinite(started) ? Math.max(0, Math.round((Date.now() - started) / 1000)) : null
       const engine = reviewer.engine === 'claude' ? 'Claude Code' : reviewer.engine === 'codex' ? 'Codex' : reviewer.engine === 'pi' ? 'Pi' : '外部引擎'
+      const progress = reviewerProgress[reviewer.id]
+      const liveSession = progress?.sessionId ?? null
+      const last = [...(progress?.items ?? [])].reverse().find((item) => item.kind === 'assistant')
+      const tool = [...(progress?.items ?? [])].reverse().find((item) => item.kind === 'tool' && item.status === 'running')
+      const statusText = progress?.reason
+        ? progress.reason
+        : liveSession
+          ? (tool ? `正在执行：${tool.name || 'tool'}` : (last ? '已收到审核员的最新输出' : (progress.found ? '会话已开始，等待输出…' : '已找到会话，等待落盘…')))
+          : '等待 CLI 写会话文件…'
       return h('div', { style: { ...styles.infoCard, marginTop: 6 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 } },
           h(Spinner, { size: 10, tone: 'accent' }),
@@ -3062,6 +3083,12 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
           h('span', { style: { ...styles.sectionHint, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
             `${engine} 一次性评审会话，返回后自动落结论${seconds !== null ? ` · 已运行 ${seconds}s` : ''}`),
         ),
+        liveSession ? h('div', { style: { fontSize: T.font.xs, color: T.text3, marginTop: 2 } }, `实时会话：${liveSession}`) : null,
+        h('div', { style: { fontSize: T.font.xs, color: T.text4, marginTop: 2 } }, statusText),
+        last?.text
+          ? h('div', { style: { fontSize: T.font.xs, color: T.text2, lineHeight: 1.6, whiteSpace: 'pre-wrap', maxHeight: 72, overflow: 'hidden', marginTop: 4 } },
+            `${String(last.text).slice(0, 320)}${String(last.text).length > 320 ? '…' : ''}`)
+          : null,
       )
     }
     const progress = reviewerProgress[reviewer.id]
@@ -3128,14 +3155,14 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       h('div', { style: { ...styles.sectionHint, marginTop: 6, display: 'flex', gap: 10, flexWrap: 'wrap' } },
         reviewer.source === 'manual'
           ? '结论来源：人工记录'
-          : (reviewer.sessionId
+          : (reviewer.sessionId || reviewerProgress[reviewer.id]?.sessionId
             ? (reviewer.status === 'pending'
               ? h('span', null, '审核会话：', h('span', {
                 role: 'button',
                 title: '打开审核员子会话（运行中可查看它的实际读代码过程）',
                 style: { color: T.brand, cursor: 'pointer' },
                 onClick: () => onOpenSession?.(reviewer.sessionId),
-              }, reviewer.sessionId))
+              }, reviewer.sessionId || reviewerProgress[reviewer.id]?.sessionId))
               : `审核会话：${reviewer.sessionId}（已结束）`)
             : (reviewer.status === 'pending' && reviewer.external
               ? `评审方式：${reviewer.engine === 'claude' ? 'Claude Code' : reviewer.engine === 'codex' ? 'Codex' : reviewer.engine === 'pi' ? 'Pi' : '外部引擎'} 一次性会话（无独立子会话）`
@@ -5441,6 +5468,7 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
             itemId: claudeConsole.itemId,
             sessionId: claudeConsole.sessionId,
             onClose: () => setClaudeConsole(null),
+            onSwitchConsole: () => setClaudeView('console'),
           })
           : h(ClaudeConsole, {
             itemId: claudeConsole.itemId,

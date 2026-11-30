@@ -2599,7 +2599,7 @@ test('站内 PTY：xterm 组件、Host 的 script/winpty 和 HTTP 输入输出�
   assert.match(consoleSource, /from '@xterm\/xterm'/)
   assert.match(consoleSource, /API\.tty/)
   assert.match(host, /function createClaudeTty/)
-  assert.match(host, /spawn\(script/)
+  assert.match(host, /PTY_BRIDGE_SCRIPT/)
   assert.match(host, /winpty/)
   assert.match(host, /CLAUDE_TTYS/)
 })
