@@ -14,7 +14,8 @@ const { detectRepoProfile } = await import('../src/core/conventions.mjs')
 const { detectTemplate, checksOf } = await import('../src/core/templates.mjs')
 const { buildPlan } = await import('../src/core/plan.mjs')
 const { deriveQuestions } = await import('../src/core/questions.mjs')
-const { reviewerPrompt } = await import('../src/core/review.mjs')
+const { reviewerPrompt, reviewGate } = await import('../src/core/review.mjs')
+const { normalizeReview } = await import('../src/core/review.mjs')
 
 test('前端模块边界：features/components/pages/hooks 与 monorepo 都能分开', () => {
   assert.equal(moduleOfPath('src/features/auth/Login.tsx'), 'features/auth')
@@ -212,4 +213,19 @@ test('前端评审：审核员拿到视觉/边界状态/可访问性专项口径
   assert.match(prompt, /焦点顺序|键盘可达性|ARIA/)
   assert.match(prompt, /1 张图片附件/)
   assert.match(prompt, /src\/pages\/Settings\.tsx/)
+})
+
+
+test('前端 UI 证据门禁：没有截图/E2E 记录不能进环境测试', () => {
+  const base = {
+    id: 'fe-gate', title: '前端', acceptance: ['a'], scope: ['src/pages'],
+    workflow: { review: normalizeReview({ round: 1, reviewers: [{ id: 'reviewer-1', role: 'direction', label: '审核员 1', status: 'passed' }] }), tests: { environment: { status: 'not_run' } } },
+    checks: [{ id: 'ui-evidence', text: '截图', status: 'not_run' }],
+    attachments: [],
+  }
+  const blocked = reviewGate(base)
+  assert.equal(blocked.allowed, false)
+  assert.match(blocked.reason, /UI 截图\/E2E 证据/)
+  assert.equal(reviewGate({ ...base, checks: [{ id: 'ui-evidence', text: '截图', status: 'passed' }] }).allowed, true)
+  assert.equal(reviewGate({ ...base, checks: [], attachments: [{ path: '/tmp/a.png', mediaType: 'image/png' }] }).allowed, true)
 })

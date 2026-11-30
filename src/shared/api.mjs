@@ -58,6 +58,7 @@ export const API = {
   external: '/api/dev-hub/external',
   attachment: '/api/dev-hub/attachment',
   capabilities: '/api/dev-hub/capabilities',
+  uiEvidence: '/api/dev-hub/ui-evidence',
   pickDirectory: '/api/dev-hub/pick-directory',
   removeRepo: '/api/dev-hub/repo/remove',
   genFileNotes: '/api/dev-hub/file-notes/generate',

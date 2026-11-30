@@ -571,6 +571,20 @@ export function reviewGate(item) {
   const status = review?.status ?? 'idle'
   const corrections = correctionsOf(review)
   if (status === 'passed') {
+    // 前端流程：评审通过还不够，进环境测试/提交前必须有真实的截图或 E2E 证据。
+    const uiCheck = (item?.checks ?? []).find((check) => check.id === 'ui-evidence')
+    const uiImages = (item?.attachments ?? []).filter((entry) => /^image\//.test(String(entry?.mediaType ?? '')))
+    const environmentPassed = item?.workflow?.tests?.environment?.status === 'passed'
+    if (uiCheck && uiCheck.status !== 'passed' && !uiImages.length && !environmentPassed) {
+      return {
+        allowed: false,
+        status,
+        stage: 'verify',
+        reason: '前端流程缺少 UI 截图/E2E 证据：请在「测试与提交」采集截图，或先跑通环境 E2E',
+        corrections: [],
+        uiEvidenceMissing: true,
+      }
+    }
     return { allowed: true, status, stage: 'verify', reason: '评审通过，允许进入测试验证', corrections: [] }
   }
   if (status === 'failed') {

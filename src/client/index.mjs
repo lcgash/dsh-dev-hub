@@ -786,6 +786,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   // 独立评审：派发中（审核会话要跑几十秒到几分钟，期间按钮必须锁住）；
   // advanceError 保存「自动开始评审失败」的原因，按钮旁内联展示，直到下次推进成功。
   const [reviewBusy, setReviewBusy] = useState(false)
+  const [uiEvidenceBusy, setUiEvidenceBusy] = useState(false)
   const [overrideBusy, setOverrideBusy] = useState(false)
   const [deleteWorktree, setDeleteWorktree] = useState(false)
   // 自动化模式：null = 尚未读到设置；读到 full 才允许自动推进
@@ -2744,6 +2745,46 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     } finally { setSkipBusy(false) }
   }
 
+  async function captureUiEvidence() {
+    if (uiEvidenceBusy || busy) return
+    setUiEvidenceBusy(true); setError(''); setNotice('')
+    try {
+      const body = await api(API.uiEvidence, { method: 'POST', body: JSON.stringify({ id: draft.id }) })
+      if (body.item) { setDraft(body.item); onSaved?.(body.item) }
+      if (body.evidence?.status === 'passed') setNotice(`已采集 ${body.evidence.images?.length ?? 0} 张 UI 截图证据`)
+      else setError(body.error || '脚本执行结束但没有生成截图产物')
+    } catch (err) {
+      setError(`采集 UI 证据失败：${errorText(err)}`)
+    } finally { setUiEvidenceBusy(false) }
+  }
+
+  function uiEvidenceBlock() {
+    const evidence = draft.workflow?.uiEvidence
+    const status = evidence?.status ?? 'not_run'
+    return h('div', { style: sectionBox },
+      h('div', { style: styles.spread },
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+          h('div', { style: styles.sectionTitle }, '前端 UI 证据'),
+          h('div', { style: styles.sectionHint }, '跑仓库自己的 test:screenshot / test:visual / test:e2e，收集真实截图；不会凭空生成。'),
+        ),
+        h(Tag, { tone: status === 'passed' ? 'ok' : status === 'failed' ? 'danger' : 'neutral' }, status === 'passed' ? `已采集 ${evidence.images?.length ?? 0} 张` : status === 'failed' ? '未生成截图' : '未采集'),
+      ),
+      h('div', { style: { ...styles.row, marginTop: T.gap.xs, flexWrap: 'wrap' } },
+        h('span', { style: styles.sectionHint }, '命令'),
+        h('span', { style: { ...styles.mono, color: T.text2 } }, evidence?.command || '从 package scripts 自动选择'),
+        h('div', { style: styles.spacer }),
+        h(Button, { style: mini, disabled: uiEvidenceBusy || busy, onClick: captureUiEvidence, children: uiEvidenceBusy ? '采集中…' : '采集 UI 截图证据' }),
+      ),
+      status === 'passed' && evidence?.images?.length
+        ? h('div', { style: { ...styles.sectionHint, marginTop: 4, wordBreak: 'break-all' } }, `截图：${evidence.images.slice(0, 4).join(' · ')}${evidence.images.length > 4 ? ' …' : ''}`)
+        : null,
+      status === 'failed' && evidence?.output
+        ? h('div', { style: { ...styles.sectionHint, marginTop: 4, color: T.warnText, whiteSpace: 'pre-wrap', maxHeight: 100, overflow: 'hidden' } }, evidence.output.slice(-1200))
+        : null,
+      h('div', { style: { ...styles.sectionHint, marginTop: 4 } }, '评审会对照这些截图/记录；没有证据时不能只凭代码判断视觉结果。'),
+    )
+  }
+
   function testBlock(phase, title, hint) {
     const result = tests[phase] ?? {}
     const status = result.status ?? 'not_run'
@@ -3618,6 +3659,9 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       ),
       testBlock('local', '本机自测', isAnalysis ? '分析流程用本机自测作为只读证据；通过即结束，不修改代码' : '评审通过后才进入测试验证；测试由工作站执行，开发阶段只改代码'),
       isAnalysis ? null : testBlock('environment', '环境测试', '本机自测 + 独立评审通过后才可执行'),
+      !isAnalysis && (String(draft.workflow?.plan?.template?.id ?? '').startsWith('frontend') || (draft.checks ?? []).some((check) => check.id === 'ui-evidence'))
+        ? uiEvidenceBlock()
+        : null,
       isGitRepo ? h('div', { style: sectionBox, id: 'devhub-submit' },
         h('div', { style: styles.spread },
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },

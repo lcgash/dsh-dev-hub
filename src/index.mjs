@@ -6,7 +6,7 @@
  * The browser half only talks to the loopback /api/dev-hub/* routes.
  */
 import { exec, execFile, spawn } from 'node:child_process'
-import { access, chmod, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { access, chmod, copyFile, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,7 @@ import { PROMPT_VERSION, hashOf, inputHash, normalizeAnswers, planHash, pluginVe
 import { reproPlan } from './core/repro.mjs'
 import { detectIntent, normalizeIntent } from './core/intent.mjs'
 import { normalizeAutomation } from './shared/automation.mjs'
+import { isPickerCancel, pickerFailureKind } from './core/pick-directory.mjs'
 import { DISPATCH_SCHEMA, buildDispatchPrompt, fallbackDispatch, normalizeDispatch } from './core/dispatch.mjs'
 import { CLARIFY_SCHEMA, MAX_ROUNDS, buildClarifyPrompt, normalizeClarify } from './core/clarify.mjs'
 import {
@@ -809,6 +810,47 @@ async function regenerateItemTitle(ctx, repo, item) {
  * 当前子代理模型是否支持图片输入（界面据此提前提示；不支持的模型不接收图片）。
  * 优先问 llm 服务；拿不到能力信息按"不支持"处理，并给出可读原因。
  */
+/** 递归找 UI 截图产物（只扫常见目录，避免遍历 node_modules）。 */
+async function collectScreenshotFiles(root, since, depth = 0) {
+  const dirs = ['test-results', 'playwright-report', 'screenshots', 'cypress/screenshots', 'e2e/screenshots', 'tests/e2e/screenshots']
+  const images = []
+  const walk = async (dir, level) => {
+    if (level > 3) return
+    let entries = []
+    try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === '.git') continue
+        await walk(path, level + 1)
+      } else if (/^[^/\\]+.(png|jpg|jpeg|webp|gif)$/i.test(entry.name)) {
+        try {
+          const info = await stat(path)
+          if (info.mtimeMs >= since - 2000) images.push(path)
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  for (const rel of dirs) await walk(join(root, rel), depth)
+  return images
+}
+
+function mediaTypeOfImage(path) {
+  const ext = String(path).split('.').pop()?.toLowerCase()
+  return ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : 'image/png'
+}
+
+async function attachmentMeta(path) {
+  const info = await stat(path)
+  return {
+    name: path.split(/[/\\]/).pop(),
+    path,
+    mediaType: mediaTypeOfImage(path),
+    size: info.size,
+    kind: 'image',
+  }
+}
+
 async function attachmentCapabilities(ctx) {
   // 能力探测两边同构：Onboarding 和设置页都依赖 engines/runtime，不能只有独立版返回。
   const [claude, codex, pi, git] = await Promise.all([which('claude'), which('codex'), which('pi'), which('git')])
@@ -1135,8 +1177,14 @@ async function openClaudeTerminal(root, id) {
 /** 独立版的原生目录选择器：DSH 用 uiWorkspace，Node Server 自己起系统对话框。 */
 async function pickDirectoryNative() {
   if (process.platform === 'darwin') {
-    const { stdout } = await execFileAsync('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择项目目录")'], { timeout: 120_000 })
-    return String(stdout ?? '').trim().replace(/\/$/, '') || null
+    try {
+      const { stdout } = await execFileAsync('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择项目目录")'], { timeout: 120_000 })
+      return String(stdout ?? '').trim().replace(/\/$/, '') || null
+    } catch (error) {
+      // 用户点取消：osascript 以非 0 退出并带 (-128)；这不是错误，界面应安静返回。
+      if (isPickerCancel(error)) return null
+      throw error
+    }
   }
   if (process.platform === 'win32') {
     const script = [
@@ -1145,9 +1193,15 @@ async function pickDirectoryNative() {
       '$f.Description = "选择项目目录";',
       'if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }',
     ].join(' ')
-    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { timeout: 120_000 })
-    return String(stdout ?? '').trim() || null
+    try {
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { timeout: 120_000 })
+      return String(stdout ?? '').trim() || null
+    } catch (error) {
+      if (isPickerCancel(error)) return null
+      throw error
+    }
   }
+  let lastError = null
   for (const [bin, args] of [
     ['zenity', ['--file-selection', '--directory', '--title=选择项目目录']],
     ['kdialog', ['--getexistingdirectory', '.']],
@@ -1156,8 +1210,16 @@ async function pickDirectoryNative() {
       const { stdout } = await execFileAsync(bin, args, { timeout: 120_000 })
       const path = String(stdout ?? '').trim()
       if (path) return path
-    } catch { /* 下一个 */ }
+      // 正常退出但没给路径（部分 dialog 的取消行为）：当作取消，不再弹下一个。
+      return null
+    } catch (error) {
+      const kind = pickerFailureKind(error)
+      if (kind === 'canceled') return null
+      if (kind === 'missing') continue
+      lastError = error
+    }
   }
+  if (lastError) throw lastError
   throw new Error('当前环境没有可用的原生目录选择器，请手动输入路径')
 }
 
@@ -6559,6 +6621,87 @@ export function createRoutes(ctx) {
           const path = await pickDirectoryNative()
           if (!path) return sendJson(res, 200, { ok: true, canceled: true, path: null })
           sendJson(res, 200, { ok: true, path })
+        } catch (error) {
+          // 双保险：即使某个平台把“取消”包装成了异常，也不要把它当失败提示。
+          if (isPickerCancel(error)) return sendJson(res, 200, { ok: true, canceled: true, path: null })
+          sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    },
+    // 前端 UI 证据：跑仓库自己的截图/E2E 脚本，收集真实产物；没有产物就显式失败。
+    {
+      kind: 'exact',
+      path: API.uiEvidence,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' })
+        try {
+          const profile = await loadProfile()
+          const repo = await activeRepo(profile)
+          if (!repo) throw new Error('尚未选择项目')
+          const body = await readBody(req)
+          const item = await readItemLocal(profile, repo, body.id)
+          if (!item) throw new Error(`开发项不存在：${body.id}`)
+          const root = await workRootOf(repo, item)
+          const loaded = await loadProject(repo)
+          const profileRepo = await detectRepoProfile(root)
+          if (!profileRepo.frontend) throw new Error('当前项目不是前端工程，无法采集 UI 截图')
+          const commands = loaded?.project?.context?.commands ?? {}
+          const pkgPath = join(root, 'package.json')
+          let pkg = {}
+          try { pkg = JSON.parse(await readFile(pkgPath, 'utf8')) } catch { pkg = {} }
+          const scripts = pkg.scripts ?? {}
+          const pm = profileRepo.packageManager || 'npm'
+          const visualScript = ['test:screenshot', 'test:visual', 'test:ui', 'test:e2e', 'test:e2e:ci']
+            .find((name) => scripts[name])
+          const command = item.workflow?.tests?.environment?.command || commands.environmentTest
+            || (visualScript ? `${pm} run ${visualScript}` : '')
+          if (!command) {
+            throw new Error('没有可用的 UI 截图/E2E 命令：请配置 test:screenshot、test:visual 或 test:e2e 脚本（Playwright 等）')
+          }
+          const started = Date.now()
+          const result = await runConfiguredCommand(root, command)
+          const found = await collectScreenshotFiles(root, started)
+          if (!found.length) {
+            item.workflow.uiEvidence = {
+              status: result.status === 'passed' ? 'failed' : 'failed',
+              command,
+              output: `${result.output}\n没有找到截图产物（test-results/playwright-report/screenshots 等目录）`.slice(-120000),
+              at: new Date().toISOString(),
+              durationMs: result.durationMs,
+              images: [],
+            }
+            item.checks = [...(item.checks ?? []).filter((check) => check.id !== 'ui-evidence'), {
+              id: 'ui-evidence', text: '关键页面有截图/E2E 证据', status: 'failed', command,
+            }]
+            const saved = await saveItem(repo, item)
+            // 用 ok:true 返回“已执行但没采到图”，前端才能拿到更新后的 item/失败原因；
+            // captured:false 明确表示这不是成功证据，不能当通过。
+            return sendJson(res, 200, { ok: true, captured: false, error: '脚本执行结束但没有生成截图产物', item: saved, evidence: item.workflow.uiEvidence })
+          }
+          const evidenceDir = join(repo, '.dev-hub', 'evidence', 'ui', item.id)
+          await mkdir(evidenceDir, { recursive: true })
+          const copied = []
+          for (const [index, path] of found.slice(0, 8).entries()) {
+            const name = `${String(index + 1).padStart(2, '0')}-${path.split(/[/\\]/).pop()}`
+            const target = join(evidenceDir, name)
+            await copyFile(path, target)
+            copied.push(await attachmentMeta(target))
+          }
+          item.attachments = [...(item.attachments ?? []).filter((entry) => !String(entry.id ?? '').startsWith('ui-')), ...copied.map((entry, index) => ({ ...entry, id: `ui-${index + 1}` }))]
+          item.workflow.uiEvidence = {
+            status: 'passed',
+            command,
+            output: result.output,
+            at: new Date().toISOString(),
+            durationMs: result.durationMs,
+            images: copied.map((entry) => entry.path),
+          }
+          item.checks = [...(item.checks ?? []).filter((check) => check.id !== 'ui-evidence'), {
+            id: 'ui-evidence', text: '关键页面有截图/E2E 证据', status: 'passed', command,
+          }]
+          const saved = await saveItem(repo, appendHistory(item, 'test', `前端 UI 证据采集：${copied.length} 张截图`))
+          return sendJson(res, 200, { ok: true, item: saved, evidence: saved.workflow.uiEvidence })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
         }

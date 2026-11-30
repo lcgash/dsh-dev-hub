@@ -1728,7 +1728,16 @@
     "独立版不提供 DSH 进程内引擎": "The standalone host has no in-process DSH engine",
     "运行环境": "Runtime",
     "当前没有可用的工作引擎：仍可先建项目，但无法开启开发会话。安装或启用引擎后回到这里点「重新检测」。": "No work engine is available: you can still add a project, but cannot start a dev session. Install/enable an engine, then click \"Check again\".",
-    "所有项目没有进行中的流程；已完成流程不在这里显示。": "No flow is in progress across all projects; completed flows are hidden here."
+    "所有项目没有进行中的流程；已完成流程不在这里显示。": "No flow is in progress across all projects; completed flows are hidden here.",
+    "脚本执行结束但没有生成截图产物": "The command finished but produced no screenshots",
+    "前端 UI 证据": "Frontend UI evidence",
+    "跑仓库自己的 test:screenshot / test:visual / test:e2e，收集真实截图；不会凭空生成。": "Run the repo’s own test:screenshot / test:visual / test:e2e and collect real screenshots; nothing is fabricated.",
+    "未生成截图": "No screenshots",
+    "未采集": "Not captured",
+    "从 package scripts 自动选择": "Auto-selected from package scripts",
+    "采集中…": "Capturing…",
+    "采集 UI 截图证据": "Capture UI screenshots",
+    "评审会对照这些截图/记录；没有证据时不能只凭代码判断视觉结果。": "Reviewers check these screenshots/records; without evidence they cannot judge visuals from code alone."
   },
   "templates": {
     "兼容：{value1}": "Compatibility: {value1}",
@@ -2264,7 +2273,11 @@
     "从本机移除「{value1}」？只删分组登记，不动成员库代码与流程台账。": "Remove \"{value1}\" from this machine? Only the grouping entry is deleted; member code and flow ledgers stay.",
     "从本机列表移除「{value1}」？只删登记，不动磁盘与流程台账。": "Remove \"{value1}\" from the local list? Only the registration is deleted; disk files and flow ledgers stay.",
     "{value1} 个成员库 · {value2}": "{value1} member repositories · {value2}",
-    "全部项目 · 进行中 {value1}{value2}{value3} ▾": "All projects · in progress {value1}{value2}{value3} ▾"
+    "全部项目 · 进行中 {value1}{value2}{value3} ▾": "All projects · in progress {value1}{value2}{value3} ▾",
+    "已采集 {value1} 张 UI 截图证据": "Captured {value1} UI screenshot(s)",
+    "采集 UI 证据失败：{value1}": "Capture UI evidence failed: {value1}",
+    "已采集 {value1} 张": "Captured {value1}",
+    "截图：{value1}{value2}": "Screenshots: {value1}{value2}"
   },
   "templateValues": {
     "通过": "passed",
