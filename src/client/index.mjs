@@ -20,6 +20,7 @@ import { normalizeAutomation } from '../shared/automation.mjs'
 import { StandaloneOnboarding, isOnboardingDone, markOnboardingDone } from './onboarding.mjs'
 import { installDevHubTheme } from './theme.mjs'
 import { isWeakTitle, requirementStatusLabel } from '../shared/requirement.mjs'
+import { designPolicy } from '../core/design.mjs'
 import { attachmentLabel, isImageAttachment, normalizeAttachments } from '../shared/attachment.mjs'
 
 // 流程类型文案（客户端本地；宿主端 core/intent.mjs 保持同义）
@@ -36,7 +37,7 @@ function nextIntentOf(value) {
   const current = intentOf(value)
   return INTENT_ORDER[(INTENT_ORDER.indexOf(current) + 1) % INTENT_ORDER.length]
 }
-import { DevHubChat } from './chat.mjs'
+import { DesignBlock, DevHubChat } from './chat.mjs'
 import { ClarificationWorkspace } from './clarifications.mjs'
 import { AutomationSettings } from './settings.mjs'
 import {
@@ -709,6 +710,16 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   const [lark, setLark] = useState(null)
   // 技术方案：生成/更新、冲突、预览与用户补充
   const [techDocBusy, setTechDocBusy] = useState(false)
+  // 非聊天入口的实施方案：生成预览 -> 确认落库；已确认方案可登记变更（会作废评审/测试）
+  const [designPreview, setDesignPreview] = useState(null)
+  const [designBusy, setDesignBusy] = useState(false)
+  const [designError, setDesignError] = useState('')
+  const [designReviseOpen, setDesignReviseOpen] = useState(false)
+  const [designReviseReason, setDesignReviseReason] = useState('')
+  const [designReviseNote, setDesignReviseNote] = useState('')
+  const [designReviseBusy, setDesignReviseBusy] = useState(false)
+  const [designReviseError, setDesignReviseError] = useState('')
+  const designItemIdRef = useRef(null)
   const [techDocConflict, setTechDocConflict] = useState(null)
   const [techDocPreview, setTechDocPreview] = useState(null)
   const [supplementDraft, setSupplementDraft] = useState(item?.workflow?.techDoc?.supplement ?? '')
@@ -861,6 +872,16 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     setTechDocConflict(null)
     setTechDocPreview(null)
     setSupplementDraft(item?.workflow?.techDoc?.supplement ?? '')
+    // 方案预览/变更表单属于具体流程：同一流程的轮询更新不能清掉用户正在看/正在填的内容
+    if (designItemIdRef.current !== (item?.id ?? null)) {
+      designItemIdRef.current = item?.id ?? null
+      setDesignPreview(null)
+      setDesignError('')
+      setDesignReviseOpen(false)
+      setDesignReviseReason('')
+      setDesignReviseNote('')
+      setDesignReviseError('')
+    }
     // 计划校验（纯本地计算；打开详情 / 指纹变化时各跑一次）
     if (item?.id) {
       api(API.repro, { method: 'POST', body: JSON.stringify({ id: item.id }) })
@@ -878,6 +899,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   const workflow = draft.workflow ?? {}
   const tests = workflow.tests ?? {}
   const techDoc = workflow.techDoc ?? {}
+  const design = workflow.design && typeof workflow.design === 'object' ? workflow.design : null
   const plan = workflow.plan ?? {}
   const estimate = plan.estimate ?? {}
   const isAnalysisFlow = workflow.intent === 'analysis'
@@ -2122,6 +2144,243 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     }
   }
 
+  /** 非聊天入口：用当前台账里的目标/计划/scope 生成一份实施方案预览。 */
+  async function generateDesignForItem() {
+    if (designBusy || !draft?.id) return
+    const plan = draft.workflow?.plan ?? {}
+    if (!String(plan.summary ?? '').trim() || !(plan.steps ?? []).length) {
+      setDesignError('还没有可用的开发计划：先生成计划再做实施方案')
+      return
+    }
+    setDesignBusy(true)
+    setDesignError('')
+    try {
+      const description = String(draft.description || draft.goal || draft.title || '').trim()
+      const body = await api(API.design, {
+        method: 'POST',
+        body: JSON.stringify({
+          description,
+          spec: {
+            problem: String(draft.workflow?.rootProblem || draft.requirement?.rootProblem || '').trim(),
+            goals: [draft.goal, ...(draft.requirement?.goals ?? [])].map((entry) => String(entry ?? '').trim()).filter(Boolean),
+            nonGoals: draft.nonGoals ?? [],
+            acceptance: draft.acceptance ?? [],
+            scope: draft.scope ?? [],
+            decisions: draft.requirement?.decisions ?? [],
+            glossary: draft.requirement?.glossary ?? [],
+          },
+          recon: {
+            tokens: draft.recon?.tokens ?? [],
+            files: draft.recon?.files ?? [],
+          },
+          scope: draft.scope ?? [],
+          plan,
+          answers: draft.answers ?? {},
+          intent: draft.workflow?.intent,
+        }),
+      })
+      setDesignPreview({
+        itemId: draft.id,
+        design: body.design,
+        policy: body.policy ?? null,
+        warning: body.warning ?? '',
+      })
+    } catch (err) {
+      setDesignError(errorText(err))
+    } finally {
+      setDesignBusy(false)
+    }
+  }
+
+  /** 确认方案预览：写回台账（UI 门禁同样要求 required 方案先确认）。 */
+  async function confirmDesignPreview() {
+    if (!designPreview?.design || designPreview.itemId !== draft?.id) return
+    const now = new Date().toISOString()
+    const approved = {
+      ...designPreview.design,
+      status: 'approved',
+      approvedAt: now,
+      approvedBy: 'local-user',
+    }
+    const next = {
+      ...draft,
+      workflow: { ...(draft.workflow ?? {}), design: approved },
+      provenance: {
+        ...(draft.provenance ?? {}),
+        design: {
+          hash: approved.basisHash,
+          revision: approved.revision ?? 1,
+          status: 'approved',
+          required: Boolean(approved.required),
+          approvedAt: now,
+          promptVersion: 1,
+        },
+      },
+    }
+    const ok = await commit(next, `已确认实施方案（v${approved.revision ?? 1}）`)
+    if (ok) {
+      setDesignPreview(null)
+      setDesignError('')
+    }
+  }
+
+  /** 登记方案变更：revision+1；评审/测试结论由 Host 作废。 */
+  async function submitDesignRevision() {
+    if (designReviseBusy) return
+    const reason = String(designReviseReason ?? '').trim()
+    if (!reason) {
+      setDesignReviseError('请写一句方案变更原因')
+      return
+    }
+    setDesignReviseBusy(true)
+    setDesignReviseError('')
+    try {
+      const body = await api(API.designChange, {
+        method: 'POST',
+        body: JSON.stringify({ id: draft.id, reason, note: String(designReviseNote ?? '').trim() }),
+      })
+      if (!body?.item) throw new Error(body?.error || 'Host 没有返回流程')
+      setDraft(body.item)
+      onSaved?.(body.item)
+      setNotice(`已登记方案变更 v${body.item.workflow?.design?.revision ?? '?'}；评审/测试结论已作废，需要重新走验证`)
+      setDesignReviseOpen(false)
+      setDesignReviseReason('')
+      setDesignReviseNote('')
+      // 方案已按当前实际改动重定基线：刷新变更证据，让偏离提示同步消失/更新
+      await loadFiles({ silent: true })
+    } catch (err) {
+      setDesignReviseError(errorText(err))
+    } finally {
+      setDesignReviseBusy(false)
+    }
+  }
+
+  /**
+   * 实施方案：聊天入口确认过的方案回看；非聊天入口可在这里生成并确认；
+   * 实际改动与方案声明不一致时，显示机器偏离并要求登记方案变更。
+   */
+  function renderDesignSummary() {
+    const preview = designPreview && designPreview.itemId === draft?.id ? designPreview : null
+    const shown = preview?.design ?? design
+    const isAnalysis = workflow.intent === 'analysis'
+    if (!shown && isAnalysis) return null
+    const policy = preview?.policy && typeof preview.policy === 'object'
+      ? preview.policy
+      : (shown
+        ? { mode: shown.mode ?? (shown.required ? 'required' : 'optional'), required: Boolean(shown.required) }
+        : designPolicy({
+            plan,
+            files: filesInfo?.files ?? [],
+            scope: draft.scope ?? [],
+            spec: {
+              problem: draft.workflow?.rootProblem ?? '',
+              nonGoals: draft.nonGoals ?? [],
+              decisions: draft.requirement?.decisions ?? [],
+            },
+            intent: workflow.intent,
+          }))
+    const deviation = filesInfo?.evidenceComplete === false ? null : (filesInfo?.designDeviation ?? null)
+    const deviationVisible = Boolean(deviation && deviation.status !== 'skipped'
+      && ((deviation.errors ?? []).length || (deviation.warnings ?? []).length))
+    const skipped = shown?.status === 'skipped'
+    const statusTag = preview
+      ? h(Tag, { tone: 'warn' }, '方案待确认')
+      : skipped
+        ? h(Tag, { tone: 'warn' }, '已跳过')
+        : shown
+          ? h(Tag, { tone: shown.status === 'approved' ? 'ok' : 'warn' }, shown.status === 'approved' ? `已确认 v${shown.revision ?? 1}` : '待确认')
+          : h(Tag, { tone: 'neutral' }, '未确认')
+    const headerActions = []
+    if (preview) {
+      headerActions.push(h(Button, { key: 'confirm', primary: true, style: mini, disabled: designBusy, onClick: confirmDesignPreview, children: '确认方案' }))
+      headerActions.push(h(Button, { key: 'regen', style: mini, disabled: designBusy, onClick: generateDesignForItem, children: designBusy ? '生成中…' : '重新生成' }))
+    } else if (!shown) {
+      headerActions.push(h(Button, {
+        key: 'generate',
+        primary: policy?.mode === 'required',
+        style: mini,
+        disabled: designBusy,
+        onClick: generateDesignForItem,
+        children: designBusy ? '正在生成…' : '生成实施方案',
+      }))
+    } else if (!skipped) {
+      headerActions.push(h(Button, {
+        key: 'revise',
+        style: mini,
+        disabled: designReviseBusy,
+        onClick: () => { setDesignReviseOpen((value) => !value); setDesignReviseError('') },
+        children: designReviseOpen ? '取消方案变更' : '登记方案变更',
+      }))
+    }
+
+    return h('div', { style: sectionBox },
+      h('div', { style: { ...styles.row, flexWrap: 'wrap' } },
+        sectionHead('实施方案', '开工前确认的方向基线；实际改动偏离时登记方案变更，评审/测试会重新走', 'design'),
+        statusTag,
+        shown?.degraded ? h(Tag, { tone: 'warn' }, '规则兜底') : null,
+        h('div', { style: styles.spacer }),
+        ...headerActions,
+      ),
+      preview?.warning ? h('div', { style: { ...styles.sectionHint, color: T.warnText } }, `方案生成降级：${String(preview.warning).slice(0, 300)}`) : null,
+      !shown
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 } },
+          h('div', { style: styles.sectionHint },
+            policy?.reason
+              ? `这条流程还没有方案确认记录。${policy.reason}，建议先生成并确认实施方案。`
+              : '这条流程还没有方案确认记录；旧流程不强制，建议开工前补一份实施方案。'),
+          designError ? h('div', { style: styles.smallDanger }, designError) : null,
+          policy?.mode === 'required'
+            ? h('div', { style: { ...styles.sectionHint, color: T.warnText } }, '这个改动按当前计划会被判定为「需要确认方向」。')
+            : null,
+        )
+        : h(DesignBlock, {
+          design: shown,
+          policy,
+          live: false,
+          busy: Boolean(designBusy),
+          error: designError,
+        }),
+      deviationVisible
+        ? h('div', { style: deviation?.ok === false ? styles.dangerCard : styles.warnCard },
+          h('div', { style: { fontWeight: 600 } }, deviation?.ok === false ? '实际改动偏离已确认方案' : '方案与实际改动有提醒'),
+          (deviation?.errors ?? []).slice(0, 4).map((entry, index) => h('div', { key: `e${index}`, style: { ...styles.sectionHint, color: 'inherit' } }, `✗ ${entry}`)),
+          (deviation?.warnings ?? []).slice(0, 4).map((entry, index) => h('div', { key: `w${index}`, style: { ...styles.sectionHint, color: 'inherit' } }, `! ${entry}`)),
+          deviation?.ok === false
+            ? h('div', { style: { ...styles.sectionHint, color: 'inherit' } },
+              (deviation?.outOfScope ?? []).length
+                ? 'scope 外改动需要先调整范围或回滚；登记方案变更只覆盖「未在方案中声明」的文件，不会扩张 scope。'
+                : '如果是必要扩展：先登记方案变更（会作废本轮评审/测试结论），再重新走验证。')
+            : null,
+        )
+        : null,
+      designReviseOpen
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8, padding: 10, border: `1px solid ${T.borderSoft}`, borderRadius: T.rBase, background: T.surface2 } },
+          h('div', { style: styles.label }, '方案变更原因（必填）'),
+          h('textarea', {
+            value: designReviseReason,
+            disabled: designReviseBusy,
+            placeholder: '例如：发现需要兼容旧字段 / 评审要求补回滚路径 / 实际改动必须扩大到调用方',
+            onChange: (event) => { setDesignReviseReason(event.target.value); setDesignReviseError('') },
+            style: { ...styles.input, minHeight: 44, resize: 'vertical', fontSize: T.font.sm, lineHeight: 1.6 },
+          }),
+          h('div', { style: styles.label }, '补充说明（可选）'),
+          h('input', {
+            value: designReviseNote,
+            disabled: designReviseBusy,
+            placeholder: '会写进方案变更记录',
+            onChange: (event) => setDesignReviseNote(event.target.value),
+            style: { ...styles.input, height: 30, fontSize: T.font.sm },
+          }),
+          designReviseError ? h('div', { style: styles.smallDanger }, designReviseError) : null,
+          h('div', { style: { ...styles.row, justifyContent: 'flex-end' } },
+            h(Button, { style: mini, disabled: designReviseBusy, onClick: () => { setDesignReviseOpen(false); setDesignReviseError('') }, children: '取消' }),
+            h(Button, { primary: true, style: mini, disabled: designReviseBusy, onClick: submitDesignRevision, children: designReviseBusy ? '登记中…' : '登记并作废旧结论' }),
+          ),
+        )
+        : null,
+    )
+  }
+
   function renderPlan() {
     const size = estimate.size ?? '待评估'
     const days = estimate.days === null || estimate.days === undefined || estimate.days === '' ? '—' : estimate.days
@@ -2317,6 +2576,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
               )))
             : h('div', { style: { ...styles.sectionHint, marginTop: T.gap.xs } }, '还没有任务；「批量编辑」可以一次粘贴')),
       ),
+      renderDesignSummary(),
       h('div', { style: sectionBox },
         sectionHead('技术方案', '生成/更新不会覆盖「我的补充」；飞书用本机 lark-cli 登录，不存 token', 'techDoc'),
         (() => {
@@ -6123,6 +6383,7 @@ export function DevHubPage({ ctx }) {
     h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } }, page),
     sidebarProjectOpen
       ? h(StandaloneProjectModal, {
+        state: flowList,
         onClose: () => setSidebarProjectOpen(false),
         onDone: (next) => {
           setFlowList(next)

@@ -95,6 +95,7 @@ import { moduleOfPath } from './core/modules.mjs'
 import { deriveQuestions } from './core/questions.mjs'
 import { estimateWork } from './core/estimate.mjs'
 import { PLAN_RULES_VERSION, buildPlan } from './core/plan.mjs'
+import { DESIGN_SCHEMA, buildDesignPrompt, designDeviation, designPolicy, fallbackDesign, normalizeDesign, recordDesignRevision } from './core/design.mjs'
 import { buildReport } from './core/report.mjs'
 import {
   REVIEW_SCHEMA,
@@ -1127,6 +1128,35 @@ async function openClaudeTerminal(root, id) {
 }
 
 /** 本机可用 IDE：固定候选命令 + macOS 应用目录，不执行用户输入的命令。 */
+/** 独立版的原生目录选择器：DSH 用 uiWorkspace，Node Server 自己起系统对话框。 */
+async function pickDirectoryNative() {
+  if (process.platform === 'darwin') {
+    const { stdout } = await execFileAsync('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择项目目录")'], { timeout: 120_000 })
+    return String(stdout ?? '').trim().replace(/\/$/, '') || null
+  }
+  if (process.platform === 'win32') {
+    const script = [
+      'Add-Type -AssemblyName System.Windows.Forms;',
+      '$f = New-Object System.Windows.Forms.FolderBrowserDialog;',
+      '$f.Description = "选择项目目录";',
+      'if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }',
+    ].join(' ')
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { timeout: 120_000 })
+    return String(stdout ?? '').trim() || null
+  }
+  for (const [bin, args] of [
+    ['zenity', ['--file-selection', '--directory', '--title=选择项目目录']],
+    ['kdialog', ['--getexistingdirectory', '.']],
+  ]) {
+    try {
+      const { stdout } = await execFileAsync(bin, args, { timeout: 120_000 })
+      const path = String(stdout ?? '').trim()
+      if (path) return path
+    } catch { /* 下一个 */ }
+  }
+  throw new Error('当前环境没有可用的原生目录选择器，请手动输入路径')
+}
+
 async function detectEditors() {
   const isMac = process.platform === 'darwin'
   const isWin = process.platform === 'win32'
@@ -4057,7 +4087,10 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
   if (before.status === 'pending' || (before.status === 'error' && before.pending > 0)) return item
   const evidence = await reviewEvidenceOf({ repo, item, profile })
   const designGate = await designGateFor({ repo, item, profile })
-  const policy = reviewPolicy(item, { files: evidence.files?.files ?? [], designGate })
+  const deviation = item.workflow?.design
+    ? designDeviation({ design: item.workflow.design, files: evidence.files?.files ?? [], scope: item.scope })
+    : null
+  const policy = reviewPolicy(item, { files: evidence.files?.files ?? [], designGate, designDeviation: deviation })
   const requestedCount = Number(count)
   const effectiveCount = Number.isFinite(requestedCount) && requestedCount > 0
     ? requestedCount
@@ -4068,6 +4101,16 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
       ...evidence.basis,
       designHash: designGate.basisHash,
       designStatus: designGate.status,
+      designRevision: item.workflow?.design?.revision ?? null,
+      designDeviation: deviation
+        ? {
+            status: deviation.status,
+            ok: deviation.ok,
+            undeclared: deviation.undeclared.slice(0, 10),
+            outOfScope: deviation.outOfScope.slice(0, 10),
+            missing: deviation.missing.slice(0, 10),
+          }
+        : null,
       depth: policy.depth,
       signals: policy.signals,
     },
@@ -4093,6 +4136,7 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
       workspace: evidence.workspace,
       constraints: evidence.constraints,
       designGate,
+      designDeviation: deviation,
       total: started.reviewers.length,
     })
     const runOnce = async (attempt = 1) => {
@@ -4324,6 +4368,11 @@ async function createWorkspaceFlow({ profile, repo, body, conventions, loaded })
   const members = workspaceMembers(active.repos)
   const description = String(body.description ?? '').trim()
   if (!description) throw new Error('先写一句要开发什么')
+  const designInput = body.design && typeof body.design === 'object' ? normalizeDesign(body.design) : null
+  const chatEntry = body.entry === 'chat'
+  if (chatEntry && designInput?.required && designInput.status !== 'approved') {
+    throw new Error('实施方案还没有确认：请先在方案卡里确认方案，或按小改动流程明确跳过')
+  }
   const attachments = normalizeAttachments(body.attachments)
   const draft = draftFromDescription(description)
   let title = String(body.name ?? '').trim() || draft.name || '未命名流程'
@@ -4414,6 +4463,18 @@ async function createWorkspaceFlow({ profile, repo, body, conventions, loaded })
         planVersion: PLAN_RULES_VERSION,
         at: new Date().toISOString(),
       },
+      ...(designInput
+        ? {
+            design: {
+              hash: designInput.basisHash,
+              revision: designInput.revision,
+              status: designInput.status,
+              required: Boolean(designInput.required),
+              approvedAt: designInput.approvedAt,
+              promptVersion: PROMPT_VERSION.design,
+            },
+          }
+        : {}),
     },
     status: 'planned',
     checks: canonicalPlan ? canonicalPlan.checks : [],
@@ -4423,8 +4484,9 @@ async function createWorkspaceFlow({ profile, repo, body, conventions, loaded })
       intent,
       // 成员库是 git 仓库：提交/推送按成员库分别执行
       gitRepo: members.length > 0,
-      entry: body.entry === 'chat' ? 'chat' : undefined,
+      entry: chatEntry ? 'chat' : undefined,
       rootProblem: requirement.rootProblem,
+      ...(designInput ? { design: designInput } : {}),
       plan: {
         ...(canonicalPlan?.template ? { template: canonicalPlan.template } : {}),
         ...(canonicalPlan?.intent ? { intent: canonicalPlan.intent } : {}),
@@ -6112,6 +6174,161 @@ export function createRoutes(ctx) {
         }
       },
     },
+    // 实施方案：在规则计划之后给出「怎么改/改哪里/契约与回滚」，由用户确认后进入开发。
+    // agent 不可用时用规则兜底，保证不阻塞建流程。
+    {
+      kind: 'exact',
+      path: API.design,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' })
+        try {
+          const profile = await loadProfile()
+          const repo = await activeRepo(profile)
+          if (!repo) throw new Error('尚未选择代码库')
+          const body = await readBody(req)
+          const description = String(body.description ?? '').trim()
+          if (!description) throw new Error('缺少描述')
+          const spec = body.spec && typeof body.spec === 'object' ? body.spec : {}
+          const plan = body.plan && typeof body.plan === 'object' ? body.plan : {}
+          const recon = body.recon && typeof body.recon === 'object' ? body.recon : {}
+          const scope = normalizeScope(body.scope ?? plan.scope ?? [])
+          const files = Array.isArray(recon.files) ? recon.files.slice(0, 20) : []
+          const answers = body.answers && typeof body.answers === 'object' ? body.answers : {}
+          const intent = normalizeIntent(body.intent ?? plan.intent) ?? 'feature'
+          const policy = designPolicy({ plan, files, scope, spec, intent })
+          const loaded = await loadProject(repo)
+          const conventions = await loadConventions(repo)
+          const commands = loaded?.project?.context?.commands ?? {}
+          const constraints = (conventions?.constraints ?? []).map((entry) => String(entry?.rule ?? entry?.title ?? '')).filter(Boolean)
+          const prompt = buildDesignPrompt({
+            description,
+            spec,
+            recon: { files },
+            scope,
+            plan,
+            answers,
+            constraints,
+            commands,
+            intent,
+            language: conventions?.project?.language ?? '',
+          })
+          const designEngine = projectAutomation(profile, repo).engine
+          let result = null
+          let design = null
+          let degraded = false
+          let warning = ''
+          try {
+            result = designEngine === 'dsh'
+              ? await runAgentJson(ctx, {
+                cwd: repo,
+                prompt,
+                schema: DESIGN_SCHEMA,
+                label: 'devhub-design',
+                timeoutMs: 120000,
+              })
+              : await runExternalJson(designEngine, {
+                cwd: repo,
+                prompt,
+                schema: DESIGN_SCHEMA,
+                label: 'devhub-design',
+                timeoutMs: 180000,
+              })
+            design = normalizeDesign(result.value)
+          } catch (error) {
+            degraded = true
+            warning = String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 600)
+            design = fallbackDesign({ plan, files, scope, spec, policy, description })
+          }
+          design.required = Boolean(policy.required)
+          design.mode = policy.mode
+          if (!degraded) design.engine = designEngine
+          design.generatedAt = new Date().toISOString()
+          sendJson(res, 200, {
+            ok: true,
+            design,
+            policy,
+            engine: designEngine,
+            elapsedMs: result?.elapsedMs ?? null,
+            sessionId: result?.sessionId ?? null,
+            degraded,
+            ...(warning ? { warning } : {}),
+          })
+        } catch (error) {
+          sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    },
+    // 登记方案变更：方案内容未必变，但“这轮继续/扩大范围”要留痕；评审与测试结论必须作废。
+    {
+      kind: 'exact',
+      path: API.designChange,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' })
+        try {
+          const profile = await loadProfile()
+          const repo = await activeRepo(profile)
+          if (!repo) throw new Error('尚未选择代码库')
+          const body = await readBody(req)
+          const item = await readItemLocal(profile, repo, body.id)
+          if (!item) throw new Error(`开发项不存在：${body.id}`)
+          if (!item.workflow?.design) throw new Error('这条流程还没有实施方案，不能登记方案变更')
+          const reason = String(body.reason ?? '').trim()
+          if (!reason) throw new Error('请写一句方案变更原因')
+          const at = new Date().toISOString()
+          // 方案变更以“当前实际改动”为新基线：保留旧改动的符号/原因，新出现的文件标成方案变更登记。
+          // scope 外的改动不自动吞进来（仍需调整 scope 或回滚）。
+          let nextChanges = Array.isArray(item.workflow.design.changes) ? item.workflow.design.changes : []
+          try {
+            const files = await collectItemFiles({ repo, item, profile })
+            const inScope = (files.files ?? []).filter((file) => file?.inScope !== false)
+            if (inScope.length) {
+              const previous = new Map(nextChanges.map((change) => [String(change.path), change]))
+              nextChanges = inScope
+                .map((file) => String(file.path))
+                .filter(Boolean)
+                .map((path) => previous.get(path) ?? { path, symbol: '', action: 'modify', why: `方案变更登记：${reason}` })
+                .slice(0, 50)
+            }
+          } catch { /* 读不到变更证据时仍允许登记变更，只记录 revision/reason */ }
+          item.workflow.design = recordDesignRevision({ ...item.workflow.design, changes: nextChanges }, {
+            reason,
+            note: String(body.note ?? '').trim(),
+            by: 'local-user',
+            at,
+          })
+          item.provenance = {
+            ...(item.provenance ?? {}),
+            design: {
+              ...(item.provenance?.design ?? {}),
+              hash: item.workflow.design.basisHash,
+              revision: item.workflow.design.revision,
+              status: item.workflow.design.status,
+              required: Boolean(item.workflow.design.required),
+              approvedAt: item.workflow.design.approvedAt,
+              promptVersion: PROMPT_VERSION.design,
+            },
+          }
+          if (item.workflow.review) {
+            item.workflow.review = invalidateReview(item.workflow.review, {
+              at,
+              reason: `方案变更：${reason}`,
+            })
+          }
+          if (item.workflow.tests?.local?.status === 'passed') item.workflow.tests.local.stale = true
+          if (item.workflow.tests?.environment?.status === 'passed') item.workflow.tests.environment.stale = true
+          const started = Boolean(item.baseline?.commit || item.session?.id)
+          if (started) {
+            item.workflow.rework = { at, reason: `方案变更：${reason}；评审/测试结论已作废，需要重新走验证` }
+          }
+          const saved = await saveItem(repo, appendHistory(item, 'design', `登记方案变更 v${item.workflow.design.revision}：${reason}`))
+          sendJson(res, 200, { ok: true, item: saved })
+        } catch (error) {
+          sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    },
     // 多轮需求澄清：用户一句话 → agent 追问 → 逐步问出问题/目标/验收/范围
     {
       kind: 'exact',
@@ -6322,6 +6539,22 @@ export function createRoutes(ctx) {
         if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
         try {
           sendJson(res, 200, { ok: true, ...(await attachmentCapabilities(ctx)) })
+        } catch (error) {
+          sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    },
+    // 独立版目录选择：系统原生文件夹对话框；DSH 插件仍走 uiWorkspace.pickDirectory
+    {
+      kind: 'exact',
+      path: API.pickDirectory,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' })
+        try {
+          const path = await pickDirectoryNative()
+          if (!path) return sendJson(res, 200, { ok: true, canceled: true, path: null })
+          sendJson(res, 200, { ok: true, path })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
         }
@@ -7079,7 +7312,11 @@ export function createRoutes(ctx) {
           if (!repo) throw new Error('尚未选择代码库')
           const item = await readItemLocal(profile, repo, query(req.url, 'itemId'))
           if (!item) throw new Error('开发项不存在')
-          sendJson(res, 200, await collectItemFiles({ repo, item, profile }))
+          const files = await collectItemFiles({ repo, item, profile })
+          const deviation = item.workflow?.design
+            ? designDeviation({ design: item.workflow.design, files: files.files ?? [], scope: item.scope })
+            : null
+          sendJson(res, 200, { ...files, ...(deviation ? { designDeviation: deviation } : {}) })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
         }
@@ -8082,7 +8319,6 @@ export function createRoutes(ctx) {
           if (action === 'describe') {
             return sendJson(res, 200, { ok: true, suggested: wizardSuggestion(body.description) })
           }
-
           if (action === 'bootstrap') {
             // 虚拟库的规范写本机目录，画像取成员库并集（不挑代表库）
             const activeTarget = activeWorkspace(profile)
@@ -8098,6 +8334,8 @@ export function createRoutes(ctx) {
 
           if (action === 'create') {
             if (firstRun) throw new Error('首次开发需要先初始化仓库规范（action: bootstrap）')
+            // 实施方案由聊天入口随计划一起确认；旧客户端不传时保持旧行为。
+            const designInput = body.design && typeof body.design === 'object' ? normalizeDesign(body.design) : null
             // 入口分流：虚拟库激活时走虚拟库自己的实现（本机台账 + 成员库前缀 scope），
             // 不再复用单代码库的向导实现。
             if (activeWorkspace(profile)) {
@@ -8191,6 +8429,11 @@ export function createRoutes(ctx) {
             // 聊天式入口默认“开发中创建”，表单入口只预选 provider（决策仍要用户确认）。
             const docsConfig = normalizeDocsConfig(loaded?.project?.docs)
             const chatEntry = body.entry === 'chat'
+            // 聊天入口的 required 方案必须已确认；optional 允许“跳过”并记录原因。
+            // 旧客户端/旧流程不传 design，保持 legacy 行为。
+            if (chatEntry && designInput?.required && designInput.status !== 'approved') {
+              throw new Error('实施方案还没有确认：请先在方案卡里确认方案，或按小改动流程明确跳过')
+            }
             const techDocDefaults = {
               provider: docsConfig.provider,
               decision: chatEntry ? (docsConfig.provider === 'none' ? 'none' : 'create') : null,
@@ -8301,6 +8544,18 @@ export function createRoutes(ctx) {
                     planVersion: PLAN_RULES_VERSION,
                     at: new Date().toISOString(),
                   },
+                  ...(designInput
+                    ? {
+                        design: {
+                          hash: designInput.basisHash,
+                          revision: designInput.revision,
+                          status: designInput.status,
+                          required: Boolean(designInput.required),
+                          approvedAt: designInput.approvedAt,
+                          promptVersion: PROMPT_VERSION.design,
+                        },
+                      }
+                    : {}),
                 }
                 return provenance
               })(),
@@ -8322,6 +8577,7 @@ export function createRoutes(ctx) {
                   : {}),
                 entry: chatEntry ? 'chat' : undefined,
                 rootProblem,
+                ...(designInput ? { design: designInput } : {}),
                 ...defaults,
                 ...(givenPlan
                   ? {

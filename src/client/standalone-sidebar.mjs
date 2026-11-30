@@ -123,32 +123,97 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
   )
 }
 
-export function StandaloneProjectModal({ onDone, onClose }) {
+export function StandaloneProjectModal({ state, onDone, onClose }) {
+  const [mode, setMode] = useState('repo')
   const [repoPath, setRepoPath] = useState('')
   const [name, setName] = useState('')
+  const [workspaceName, setWorkspaceName] = useState('')
+  const [workspacePaths, setWorkspacePaths] = useState('')
   const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
   const [error, setError] = useState('')
+  const cards = (state?.profile?.repoCards ?? (state?.profile?.repos ?? []).map((path) => ({ path })))
+    .filter((card) => card?.path && card.exists !== false)
+
+  async function pickFolder() {
+    setPicking(true); setError('')
+    try {
+      const body = await api(API.pickDirectory, { method: 'POST', body: '{}' })
+      if (body?.canceled || !body?.path) return
+      if (mode === 'repo') setRepoPath(body.path)
+      else setWorkspacePaths((current) => [...splitPaths(current), body.path].filter((path, index, all) => all.indexOf(path) === index).join('\n'))
+    } catch (err) { setError(errorText(err)) } finally { setPicking(false) }
+  }
+
+  function splitPaths(value = workspacePaths) {
+    return String(value).split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  }
+  function toggleCard(path) {
+    const current = splitPaths()
+    const next = current.includes(path) ? current.filter((entry) => entry !== path) : [...current, path]
+    setWorkspacePaths(next.join('\n'))
+  }
+
   async function submit(event) {
     event.preventDefault()
-    if (!repoPath.trim()) { setError('请填写项目路径'); return }
-    if (!name.trim()) { setError('请填写你的名字/成员标识'); return }
+    if (mode === 'repo') {
+      if (!repoPath.trim()) { setError('请填写项目路径'); return }
+      if (!name.trim()) { setError('请填写你的名字/成员标识'); return }
+    } else {
+      if (!workspaceName.trim()) { setError('请填写多库项目名称'); return }
+      if (splitPaths().length < 2) { setError('多库项目至少需要 2 个不同的代码库'); return }
+    }
     setBusy(true); setError('')
     try {
-      const next = await api(API.setup, { method: 'POST', body: JSON.stringify({ repoPath: repoPath.trim(), name: name.trim() }) })
+      const next = mode === 'repo'
+        ? await api(API.setup, { method: 'POST', body: JSON.stringify({ repoPath: repoPath.trim(), name: name.trim() }) })
+        : (await api(API.workspaces, { method: 'POST', body: JSON.stringify({ name: workspaceName.trim(), repos: splitPaths() }) })?.state
+          ?? await api(API.state))
       onDone(next)
     } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
   }
+
+  const inputStyle = { ...styles.input, height: 40, borderRadius: 11, background: 'var(--devhub-sidebar-input, rgba(255,255,255,.8))' }
   return h('div', { role: 'dialog', 'aria-modal': 'true', style: { position: 'fixed', inset: 0, zIndex: 5000, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.28)', backdropFilter: 'blur(8px)' } },
-    h('div', { style: { width: 'min(520px, 92vw)', borderRadius: 20, background: T.surface, boxShadow: T.shadowModal, padding: 24, fontFamily: S.font } },
-      h('div', { style: { font: `650 20px ${S.font}`, color: T.text, letterSpacing: '-.02em' } }, '添加项目'),
-      h('div', { style: { marginTop: 6, font: `400 12px ${S.font}`, color: S.muted } }, '粘贴本机 Git 仓库的绝对路径；DevHub 会探测环境并写 .dev-hub。'),
+    h('div', { style: { width: 'min(600px, 94vw)', borderRadius: 20, background: T.surface, boxShadow: T.shadowModal, padding: 24, fontFamily: S.font } },
+      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
+        h('div', { style: { font: `650 20px ${S.font}`, color: T.text, letterSpacing: '-.02em' } }, '添加项目'),
+        h('div', { style: { display: 'flex', gap: 4, padding: 3, borderRadius: 10, background: T.surface2 } },
+          [['repo', '单库项目'], ['workspace', '多库项目']].map(([id, label]) => h('button', {
+            key: id, type: 'button', onClick: () => { setMode(id); setError('') },
+            style: { height: 28, padding: '0 12px', border: 'none', borderRadius: 8, background: mode === id ? T.brand : 'transparent', color: mode === id ? '#fff' : T.text2, font: `500 12px ${S.font}`, cursor: 'pointer', fontFamily: 'inherit' },
+          }, label)),
+        ),
+      ),
+      h('div', { style: { marginTop: 6, font: `400 12px ${S.font}`, color: S.muted } }, mode === 'repo'
+        ? '添加一个本机 Git 仓库；DevHub 会探测环境并写 .dev-hub。'
+        : '把 2 个以上代码库组合成一个多库项目；成员库平权，台账写本机独立目录。'),
       h('form', { onSubmit: submit, style: { marginTop: 18, display: 'flex', flexDirection: 'column', gap: 10 } },
-        h('input', { autoFocus: true, value: repoPath, placeholder: '/Users/you/Projects/repo', onChange: (e) => setRepoPath(e.target.value), style: { ...styles.input, height: 42, borderRadius: 11, background: 'var(--devhub-sidebar-input, rgba(255,255,255,.8))' } }),
-        h('input', { value: name, placeholder: '你的名字 / 成员标识', onChange: (e) => setName(e.target.value), style: { ...styles.input, height: 38, borderRadius: 11 } }),
+        mode === 'repo'
+          ? h('div', { style: { display: 'flex', gap: 8 } },
+            h('input', { autoFocus: true, value: repoPath, placeholder: '/Users/you/Projects/repo', onChange: (e) => setRepoPath(e.target.value), style: { ...inputStyle, flex: '1 1 auto' } }),
+            h('button', { type: 'button', disabled: picking, onClick: pickFolder, style: { height: 40, padding: '0 14px', border: `1px solid ${T.border}`, borderRadius: 10, background: T.surface, color: T.text2, cursor: picking ? 'wait' : 'pointer', fontFamily: 'inherit' } }, picking ? '选择中…' : '选择文件夹'),
+          )
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            h('input', { autoFocus: true, value: workspaceName, placeholder: '多库项目名称，例如：go-admin', onChange: (e) => setWorkspaceName(e.target.value), style: inputStyle }),
+            h('textarea', { value: workspacePaths, placeholder: '一行一个代码库绝对路径；至少 2 个', onChange: (e) => setWorkspacePaths(e.target.value), style: { ...styles.textarea, minHeight: 96, borderRadius: 11, fontFamily: 'inherit' } }),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('button', { type: 'button', disabled: picking, onClick: pickFolder, style: { height: 32, padding: '0 12px', border: `1px solid ${T.border}`, borderRadius: 9, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit' } }, picking ? '选择中…' : '+ 选择文件夹'),
+              cards.length ? h('span', { style: { font: `400 11px ${S.font}`, color: S.muted } }, '或从已登记项目添加：') : null,
+              cards.slice(0, 8).map((card) => h('button', {
+                key: card.path, type: 'button', title: card.path,
+                onClick: () => toggleCard(card.path),
+                style: { height: 28, padding: '0 9px', border: `1px solid ${splitPaths().includes(card.path) ? T.brandBorder : T.border}`, borderRadius: 999, background: splitPaths().includes(card.path) ? T.brandSoft : T.surface, color: splitPaths().includes(card.path) ? T.brand : T.text2, fontSize: 11, cursor: 'pointer', fontFamily: 'inherit' },
+              }, card.name || card.path.split(/[\\/]/).filter(Boolean).pop() || card.path)),
+            ),
+          ),
+        mode === 'repo'
+          ? h('input', { value: name, placeholder: '你的名字 / 成员标识', onChange: (e) => setName(e.target.value), style: { ...inputStyle, height: 38 } })
+          : h('div', { style: { font: `400 11px ${S.font}`, color: S.muted } }, '成员标识沿用当前本机 profile，不再为每个成员单独填写。'),
         error ? h('div', { style: { color: T.danger, fontSize: 12 } }, error) : null,
         h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 } },
           h('button', { type: 'button', onClick: onClose, style: { height: 34, padding: '0 14px', border: `1px solid ${T.border}`, borderRadius: 9, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit' } }, '取消'),
-          h('button', { type: 'submit', disabled: busy, style: { height: 34, padding: '0 16px', border: 'none', borderRadius: 9, background: T.brand, color: '#fff', fontWeight: 600, cursor: busy ? 'wait' : 'pointer', fontFamily: 'inherit' } }, busy ? '添加中…' : '添加'),
+          h('button', { type: 'submit', disabled: busy, style: { height: 34, padding: '0 16px', border: 'none', borderRadius: 9, background: T.brand, color: '#fff', fontWeight: 600, cursor: busy ? 'wait' : 'pointer', fontFamily: 'inherit' } }, busy ? '添加中…' : (mode === 'repo' ? '添加项目' : '创建多库项目')),
         ),
       ),
     ),
