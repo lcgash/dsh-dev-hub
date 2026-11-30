@@ -187,7 +187,7 @@ async function runExecutable(bin, args, options = {}) {
  *
  * Windows 命令行上限约 8k；Claude 评审 prompt 很容易超过，不能再用 args 传。
  */
-function runExecutableInput(bin, args, { input = '', cwd, timeout = 0, maxBuffer = 16 * 1024 * 1024, env = process.env } = {}) {
+function runExecutableInput(bin, args, { input = '', cwd, timeout = 0, maxBuffer = 16 * 1024 * 1024, env = process.env, onData = null } = {}) {
   return new Promise((resolve, reject) => {
     const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(String(bin ?? ''))
     const child = spawn(String(bin), args, {
@@ -213,7 +213,11 @@ function runExecutableInput(bin, args, { input = '', cwd, timeout = 0, maxBuffer
       ? setTimeout(() => { child.kill(); finish(new Error(`timeout after ${timeout}ms`)) }, Number(timeout))
       : null
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString()
+      const text = chunk.toString()
+      stdout += text
+      if (typeof onData === 'function') {
+        try { onData(text) } catch { /* 流式回调失败不影响子进程 */ }
+      }
       if (stdout.length + stderr.length > maxBuffer) { child.kill(); finish(new Error('output exceeded maxBuffer')) }
     })
     child.stderr.on('data', (chunk) => { stderr += chunk.toString() })
@@ -239,12 +243,32 @@ async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claud
   // stream-json 先发 system/init 事件，里面带真实 session_id；评审还在跑时就能
   // 把审核会话 id 写回台账，UI 可以通过 JSONL 看实时动态。
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--name', String(label).slice(0, 60)]
+  let startedSessionId = null
+  let streamBuffer = ''
+  const handleChunk = (chunk) => {
+    streamBuffer += String(chunk ?? '')
+    const lines = streamBuffer.split(/\r?\n/)
+    streamBuffer = lines.pop() ?? ''
+    for (const line of lines) {
+      if (!line.trim() || startedSessionId) continue
+      try {
+        const event = JSON.parse(line)
+        if (event?.session_id) {
+          startedSessionId = String(event.session_id)
+          if (typeof onStarted === 'function') {
+            Promise.resolve(onStarted({ sessionId: startedSessionId, parentSessionId: null })).catch(() => {})
+          }
+        }
+      } catch { /* 非 JSON 片段 */ }
+    }
+  }
   const { stdout, stderr } = await runExecutableInput(bin, args, {
     input: `${String(prompt ?? '')}${schemaText}`,
     cwd: cwd ?? process.cwd(),
     timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : 0,
     maxBuffer: 16 * 1024 * 1024,
     env: process.env,
+    onData: handleChunk,
   })
   let sessionId = null
   let resultEvent = null
@@ -256,7 +280,8 @@ async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claud
       if (event?.type === 'result') resultEvent = event
     } catch { /* 非 JSON 行忽略 */ }
   }
-  if (sessionId && typeof onStarted === 'function') {
+  // sessionId 已在 handleChunk 里流式回写；这里只做兜底（极少数 CLI 不发 init 事件）。
+  if (!startedSessionId && sessionId && typeof onStarted === 'function') {
     try { await onStarted({ sessionId, parentSessionId: null }) } catch { /* 写台账失败不影响评审 */ }
   }
   let outer = null
@@ -2113,6 +2138,7 @@ if pid == 0:
         os._exit(127)
 try:
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    os.kill(pid, signal.SIGWINCH)
 except Exception:
     pass
 
@@ -2121,6 +2147,13 @@ def forward(signum, frame):
         os.kill(pid, signum)
     except ProcessLookupError:
         pass
+    # 关闭弹窗/DevHub 退出时，Python 也必须退出，不能留下孤儿中继进程
+    if signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            os.close(master)
+        except Exception:
+            pass
+        os._exit(0)
 
 for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     try:
@@ -2222,10 +2255,12 @@ async function createClaudeTty({ repo, item, sessionId }) {
       session.bytes -= removed.data.length
     }
   }
+  child.stdout?.setEncoding?.('utf8')
+  child.stderr?.setEncoding?.('utf8')
   child.stdout?.on('data', push)
   child.stderr?.on('data', (data) => {
     const text = String(data ?? '')
-    if (/pty bridge|tcgetattr|Operation not supported on socket|out of pty|Traceback|no more ptys/i.test(text)) {
+    if (/pty bridge|tcgetattr|Operation not supported on socket|out of pty|Traceback|no more ptys|winpty|conpty/i.test(text)) {
       session.failed = true
       session.failure = text.trim().slice(0, 400)
     }
@@ -2237,7 +2272,12 @@ async function createClaudeTty({ repo, item, sessionId }) {
     if (session.failed && !session.failure) session.failure = 'PTY 启动失败'
     push('\r\n[会话已结束]\r\n')
   })
-  child.on('error', (error) => { session.alive = false; push(`\r\n[PTY 启动失败：${String(error?.message ?? error)}]\r\n`) })
+  child.on('error', (error) => {
+    session.alive = false
+    session.failed = true
+    session.failure = String(error?.message ?? error).slice(0, 400)
+    push(`\r\n[PTY 启动失败：${String(error?.message ?? error)}]\r\n`)
+  })
   child.stdin?.on('error', () => { /* 已退出时忽略 */ })
   CLAUDE_TTYS.set(token, session)
   return { ttyId: token, sessionId: fullId, cwd }
@@ -4040,6 +4080,8 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
   appendHistory(item, 'review', `继续推进：自动开始独立评审（第 ${started.round} 轮 · ${started.reviewers.length} 位审核员：${started.reviewers.map((reviewer) => reviewer.role).join(' / ')}）`)
   let saved = await saveItem(repo, item)
 
+  // 多个审核员会在几秒内同时上报 sessionId；台账读改写必须串行，否则后写覆盖先写。
+  let reviewSessionWrites = Promise.resolve()
   const outcomes = await Promise.allSettled(started.reviewers.map(async (reviewer, index) => {
     const prompt = reviewerPrompt({
       item: saved,
@@ -4069,19 +4111,22 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
             // Claude stream-json 一拿到 session_id 就回写，UI 可立刻轮询真实 JSONL。
             onStarted: async ({ sessionId }) => {
               if (!sessionId) return
-              const latest = await readItemLocal(profile, repo, item.id)
-              if (!latest || latest.workflow?.review?.dispatchedAt !== started.dispatchedAt
-                || latest.workflow?.review?.manualOverrideAt) return
-              const current = latest.workflow?.review
-              if (!current || !Array.isArray(current.reviewers)) return
-              latest.workflow.review = {
-                ...current,
-                reviewers: current.reviewers.map((entry, position) => (position === index
-                  ? { ...entry, sessionId, dispatchedAt: new Date().toISOString() }
-                  : entry)),
-              }
-              saved = latest
-              await saveItem(repo, saved)
+              reviewSessionWrites = reviewSessionWrites.then(async () => {
+                const latest = await readItemLocal(profile, repo, item.id)
+                if (!latest || latest.workflow?.review?.dispatchedAt !== started.dispatchedAt
+                  || latest.workflow?.review?.manualOverrideAt) return
+                const current = latest.workflow?.review
+                if (!current || !Array.isArray(current.reviewers)) return
+                latest.workflow.review = {
+                  ...current,
+                  reviewers: current.reviewers.map((entry, position) => (position === index
+                    ? { ...entry, sessionId, dispatchedAt: new Date().toISOString() }
+                    : entry)),
+                }
+                saved = latest
+                await saveItem(repo, saved)
+              }).catch(() => { /* 写台账失败不阻断评审 */ })
+              return reviewSessionWrites
             },
           })
         } catch (externalError) {
@@ -7484,7 +7529,7 @@ export function createRoutes(ctx) {
             return sendJson(res, 200, { ok: true })
           }
           if (action === 'resize') {
-            // script 不在运行时改窗口；记录尺寸供诊断，不伪造 SIGWINCH。
+            // PTY 桥当前不在运行时改窗口；记录尺寸供诊断，不伪造 SIGWINCH。
             return sendJson(res, 200, { ok: true })
           }
           if (action === 'close') {
