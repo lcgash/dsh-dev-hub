@@ -60,6 +60,11 @@ export default [
     sourcemap: true,
     clean: false,
     external: CLIENT_EXTERNALS,
+    deps: {
+      // DSH 的 __ModuleLoader__ 只提供 shell 依赖；@xterm/xterm 必须打进插件 bundle，
+      // 否则客户端入口在 require 阶段就失败，整个面板图标消失。
+      alwaysBundle: [/^@xterm\//],
+    },
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),
     },
