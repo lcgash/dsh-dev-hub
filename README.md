@@ -31,9 +31,9 @@
 - what evidence proves the work is done?
 - is a second pair of eyes required before tests and delivery?
 
-Both hosts share the same workflow core and data format. The standalone server targets local Claude Code users and does not require DSH. It is repository-agnostic: a single Git repository or a **virtual workspace** composed of several repositories.
+Both hosts share the same workflow core, UI shell and data format. The standalone server runs without DSH and uses the work engines available on the machine (DSH in-process sessions when embedded, or Claude Code / Codex / Pi via CLI). It is repository-agnostic: a single Git repository or a **virtual workspace** composed of several repositories.
 
-> The UI is currently Chinese-first. All names, repositories and numbers in the screenshots are fictional sample data.
+> The UI is currently Chinese-first. Screenshots come from a local example workspace; repository names, paths and task titles are examples, not customer data.
 
 ## Why
 
@@ -53,7 +53,7 @@ A coding agent can write code quickly. The expensive parts are usually around it
 
 ![Development workbench](docs/assets/screenshots/workbench.png)
 
-A workspace-level view of active flows, task progress, review state and parallel work. An active flow can own its own worktree and branch, so two flows in the same repository cannot see or overwrite each other's changes.
+A project-first sidebar: the selected project expands into flows, sessions, clarification and project settings, while the header summarises in-progress work across all projects. An active flow can own its own worktree and branch, so two flows in the same repository cannot see or overwrite each other's changes.
 
 ### Requirement clarification
 
@@ -65,15 +65,13 @@ Start with a sentence. The workstation scans the repository, shows candidate fil
 
 ![Development report](docs/assets/screenshots/development-report.png)
 
-Every finished flow can produce a read-only report: goal, scope, review verdicts, tests, plan, timeline and evidence boundary. The report excludes out-of-scope changes and local noise such as `.DS_Store`, and says so explicitly.
-
-[Open the full report screenshot](docs/assets/screenshots/development-report-full.png)
+Every finished flow can produce a read-only report: goal, scope, review verdicts, tests, plan, timeline and evidence boundary. The report uses neutral Apple-style cards, keeps semantic colour for the verdict only, excludes out-of-scope changes and local noise such as `.DS_Store`, and says so explicitly.
 
 ## Features
 
 ### Clarification workspace
 
-- A dedicated **Requirement clarification** tab manages drafts before they become flows.
+- A dedicated **Requirement clarification** workspace manages drafts before they become flows.
 - Each draft shows whether it is being scanned, waiting for answers, has a plan to confirm, or is a reusable draft.
 - Users can resume, start a new clarification, or delete a draft without touching code or created flows.
 - An empty workbench starts with a three-step onboarding card instead of dropping users into a blank flow list.
@@ -105,7 +103,7 @@ Every finished flow can produce a read-only report: goal, scope, review verdicts
 
 ### Session management
 
-The workstation creates several kinds of DSH sessions: the development session bound to a flow, independent reviewer sessions, and scan/clarification subagents. The **Sessions** tab groups them by purpose:
+The workstation creates several kinds of DSH sessions: the development session bound to a flow, independent reviewer sessions, and scan/clarification subagents. The **Sessions** section groups them by purpose:
 
 - The page follows the **project selected in the top bar**; switching repository/virtual workspace switches the managed sessions. It does not render every project at once.
 - The page only manages sessions **created by the workstation and linked to a requirement**: development, review, clarification and scan sessions under each flow. External DSH sessions, unbound sessions and unlinked historical sessions are not rendered.
