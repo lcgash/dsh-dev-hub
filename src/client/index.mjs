@@ -4143,7 +4143,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
               ? h(Button, {
                 style: { height: 26, padding: '0 9px', fontSize: T.font.xs },
                 title: '会话已经结束/终端 attach 失败时，解绑后可重新开启开发会话或直接继续评审',
-                onClick: () => onUnbindSession(boundId),
+                onClick: () => onUnbindSession(draft.id),
                 children: '解绑这个会话',
               })
               : null,
