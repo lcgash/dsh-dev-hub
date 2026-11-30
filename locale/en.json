@@ -1569,6 +1569,7 @@
     "正在分析仓库": "Analyzing repository",
     "PTY 终端 · 可直接按键/授权": "PTY terminal · type and approve directly",
     "会话已结束（只读）": "Session ended (read-only)",
+    "PTY 启动失败": "PTY failed to start",
     "正在创建 PTY…": "Creating PTY…",
     "聚焦": "Focus",
     "终端直接在站内运行；关闭弹窗会结束这个 PTY（Claude 后台会话仍保留）。": "The terminal runs inside the workstation. Closing the dialog ends this PTY (the Claude background session remains).",
@@ -1611,7 +1612,9 @@
     "等待 CLI 写会话文件…": "Waiting for the CLI to write a session file…",
     "已找到会话，等待落盘…": "Session found; waiting for its output…",
     "会话已开始，等待输出…": "Session started; waiting for output…",
-    "正在执行：": "Running: "
+    "正在执行：": "Running: ",
+    "解绑这个会话": "Unbind this session",
+    "会话已经结束/终端 attach 失败时，解绑后可重新开启开发会话或直接继续评审": "If the session ended or attach failed, unbind to reopen a dev session or continue review"
   },
   "templates": {
     "站内 PTY 启动失败：{value1}。可以改用「会话记录」查看 Claude 的实际输出。": "Embedded PTY failed to start: {value1}. Switch to Session log to see Claude's actual output.",

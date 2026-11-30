@@ -4139,6 +4139,14 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
             onOpenSession
               ? h(Button, { style: { height: 26, padding: '0 9px', fontSize: T.font.xs }, onClick: () => onOpenSession(boundId), children: '打开会话控制台' })
               : null,
+            onUnbindSession
+              ? h(Button, {
+                style: { height: 26, padding: '0 9px', fontSize: T.font.xs },
+                title: '会话已经结束/终端 attach 失败时，解绑后可重新开启开发会话或直接继续评审',
+                onClick: () => onUnbindSession(boundId),
+                children: '解绑这个会话',
+              })
+              : null,
           ),
           h('div', { style: { ...styles.smallMuted, marginTop: 4 } },
             '后台会话已暂停，需要你在终端确认权限或回答问题；处理完回到工作站继续推进。'))
