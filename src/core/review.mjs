@@ -448,7 +448,7 @@ const CORE_PATH_RE = /(^|\/)(db|dao|migration|migrations|mapper|repository|contr
 const TEST_PATH_RE = /(^|\/)(tests?|__tests__|e2e|spec)\/|\.(test|spec)\.(?:[cm]?[jt]sx?|vue)$|Test\.(java|kt)$|_test\.(go|py)$/i
 
 /** 评审深度信号：只认能拿代码/证据证明的风险，不把文件数量当复杂度。 */
-export function reviewRiskSignals(item, { files = [], designGate = null } = {}) {
+export function reviewRiskSignals(item, { files = [], designGate = null, designDeviation = null } = {}) {
   const signals = []
   const changed = Array.isArray(files) ? files : []
   if (changed.some((file) => file?.inScope === false)) {
@@ -456,6 +456,16 @@ export function reviewRiskSignals(item, { files = [], designGate = null } = {}) 
   }
   if (designGate && designGate.ok === false) {
     signals.push({ id: 'design', label: '方案门禁未通过' })
+  }
+  const design = item?.workflow?.design
+  if (design?.degraded) {
+    signals.push({ id: 'design-degraded', label: '方案为规则兜底生成' })
+  }
+  if (design?.required && design.status !== 'approved' && design.status !== 'skipped') {
+    signals.push({ id: 'design-unconfirmed', label: '实施方案尚未确认' })
+  }
+  if (designDeviation && designDeviation.ok === false) {
+    signals.push({ id: 'design-deviation', label: '改动偏离已确认方案' })
   }
   const paths = [...(item?.scope ?? []), ...changed.map((file) => file?.path)].map(String)
   if (paths.some((path) => CORE_PATH_RE.test(path))) {
@@ -485,8 +495,8 @@ function baseDepth(item) {
  * 评审深度 R0-R3：规模只决定基线，风险信号逐级抬升；每个信号只加一档，
  * 不按文件/模块数量叠加，避免「复制了 N 份」被误判成 N 倍复杂度。
  */
-export function reviewDepth(item, { files = [], designGate = null } = {}) {
-  const signals = reviewRiskSignals(item, { files, designGate })
+export function reviewDepth(item, { files = [], designGate = null, designDeviation = null } = {}) {
+  const signals = reviewRiskSignals(item, { files, designGate, designDeviation })
   const base = baseDepth(item)
   const level = Math.min(3, Math.max(0, base + signals.length))
   const depth = REVIEW_DEPTH_ORDER[level]
@@ -839,6 +849,7 @@ export function reviewerPrompt({
   workspace = null,
   constraints = [],
   designGate = null,
+  designDeviation = null,
   total = 1,
 } = {}) {
   if (!item?.id) throw new Error('reviewerPrompt 需要开发项')
@@ -872,6 +883,60 @@ export function reviewerPrompt({
   lines.push('', '【验收标准（逐条对照）】')
   if ((item.acceptance ?? []).length) item.acceptance.forEach((entry, index) => lines.push(`- A${index + 1}. ${entry}`))
   else lines.push('- （未填写：缺少验收标准本身就是审核问题）')
+
+  // 已确认实施方案是方向基线：审核员先判断实现是否按方案走，再看代码正确性。
+  const design = workflow.design && typeof workflow.design === 'object' ? workflow.design : null
+  if (design) {
+    lines.push('', '【已确认实施方案（基线）】')
+    if (design.status === 'skipped') {
+      lines.push(`- 本次跳过方案确认：${str(design.skipped?.reason, 600) || '未记录原因'}`)
+      lines.push('- 仍需对照目标、验收、scope 与风险判断方向；不能因为跳过方案就放宽标准。')
+    } else {
+      lines.push(`- 状态：${design.status === 'approved' ? '已确认' : '待确认'}（v${design.revision ?? 1}${design.approvedAt ? `，${design.approvedAt}` : ''}）${design.degraded ? ' · 规则兜底（未经模型复核）' : ''}`)
+      if (design.summary) lines.push(`- 推荐方案：${str(design.summary, 2000)}`)
+      if (design.current) lines.push(`- 现状与根因：${str(design.current, 3000)}`)
+      if ((design.changes ?? []).length) {
+        lines.push('- 方案声明的改动点：')
+        for (const change of design.changes.slice(0, 20)) {
+          lines.push(`  - ${change.path}${change.symbol ? `（${change.symbol}）` : ''}：${change.action}${change.why ? ` —— ${str(change.why, 500)}` : ''}`)
+        }
+      }
+      if ((design.contracts ?? []).length) {
+        lines.push('- 方案声明的契约/数据变更：')
+        for (const contract of design.contracts.slice(0, 8)) {
+          lines.push(`  - [${contract.kind}] ${str(contract.detail, 800)}${contract.migration ? `；迁移：${str(contract.migration, 600)}` : ''}`)
+        }
+      }
+      if (design.compatibility) lines.push(`- 兼容：${str(design.compatibility, 1500)}`)
+      if (design.rollback) lines.push(`- 回滚：${str(design.rollback, 1500)}`)
+      if ((design.verification ?? []).length) {
+        lines.push('- 方案验证方式：')
+        for (const entry of design.verification.slice(0, 12)) {
+          lines.push(`  - ${entry.acceptance ? `[${str(entry.acceptance, 400)}] ` : ''}${str(entry.how, 800)}${entry.testPath ? `（${entry.testPath}）` : ''}`)
+        }
+      }
+      if ((design.assumptions ?? []).length) lines.push(`- 方案假设：${design.assumptions.slice(0, 8).map((entry) => str(entry, 500)).join('；')}`)
+      if ((design.openQuestions ?? []).length) lines.push(`- 方案未决：${design.openQuestions.slice(0, 8).map((entry) => str(entry, 500)).join('；')}`)
+      lines.push('- 请先判断：实现方向是否与已确认方案一致；有偏离时说明是必要扩展还是方向错误。')
+    }
+  }
+
+  if (designDeviation && designDeviation.status !== 'skipped') {
+    lines.push('', '【方案偏离（机器统计，不是最终结论）】')
+    lines.push(`- 结论：${designDeviation.ok ? '未发现未声明改动' : '发现未声明改动或 scope 外改动'}`)
+    if ((designDeviation.undeclared ?? []).length) {
+      lines.push(`- 未在方案中声明的改动：${designDeviation.undeclared.slice(0, 12).join('、')}${designDeviation.undeclared.length > 12 ? ' 等' : ''}`)
+    }
+    if ((designDeviation.outOfScope ?? []).length) {
+      lines.push(`- 越出已确认 scope：${designDeviation.outOfScope.slice(0, 12).join('、')}`)
+    }
+    if ((designDeviation.missing ?? []).length) {
+      lines.push(`- 方案声明但未见改动：${designDeviation.missing.slice(0, 12).join('、')}`)
+    }
+    if ((designDeviation.testChanges ?? []).length) lines.push(`- 未声明的测试改动（通常可接受）：${designDeviation.testChanges.slice(0, 8).join('、')}`)
+    if ((designDeviation.docChanges ?? []).length) lines.push(`- 未声明的文档改动：${designDeviation.docChanges.slice(0, 8).join('、')}`)
+    lines.push('- 请判断这些偏离是必要扩展、范围失控，还是方向错误；通过前要在结论里逐项说明。')
+  }
 
   lines.push('', '【改动范围】')
   if (workspace) {
@@ -947,6 +1012,26 @@ export function reviewerPrompt({
   }
   if ((constraints ?? []).length) {
     lines.push('', '【仓库规范约束（硬规则）】', ...constraints.slice(0, 20).map((rule) => `- ${rule}`))
+  }
+
+  // 前端改动需要专属验收口径：只看代码很容易漏掉视觉/状态/可访问性。
+  const frontendTemplate = ['frontend-ui', 'frontend-angular', 'frontend-svelte']
+    .includes(String(workflow.plan?.template?.id ?? workflow.plan?.template ?? ''))
+  const uiFiles = changed.filter((file) => /\.(tsx|jsx|vue|svelte|css|scss|less|sass)$|(^|\/)(pages|views|components|styles|tokens|design-system)\/|(^|\/)(app|router|routes)\.(ts|tsx|js|jsx)$/i.test(String(file.path ?? '')))
+  if (frontendTemplate || uiFiles.length) {
+    const imageAttachments = (item.attachments ?? []).filter((entry) => /^image\//.test(String(entry?.mime ?? entry?.type ?? '')) || /\.(png|jpg|jpeg|webp|gif)$/i.test(String(entry?.name ?? entry?.path ?? '')))
+    lines.push(
+      '',
+      '【前端专项（视觉与交互不能只靠读代码）】',
+      `- 本次涉及前端文件 ${uiFiles.length} 个${uiFiles.length ? `：${uiFiles.slice(0, 8).map((file) => file.path).join('、')}` : ''}。`,
+      '- 对照验收逐项检查 loading / empty / error / 权限不足 / 窄屏与长文本这些边界状态；只做 happy path 的，至少列为 major。',
+      '- 检查设计 token/主题变量、焦点顺序、键盘可达性、ARIA/对比度；破坏响应式或无障碍的按 blocker/major 处理。',
+      '- 检查路由/SSR/国际化/状态管理是否被这次改动破坏，以及是否引入重复组件或硬编码品牌色。',
+      '- 视觉效果没有截图/E2E 记录时按证据不足处理：不能只凭代码推断「看起来对」；可以让开发者补前后截图或 e2e 记录。',
+      imageAttachments.length
+        ? `- 当前流程已有 ${imageAttachments.length} 张图片附件；请核对它们是否对应本次关键页面/状态。`
+        : '- 当前流程没有图片附件；若验收包含视觉结果，请在结论里明确指出缺少截图证据。',
+    )
   }
 
   lines.push(

@@ -14,6 +14,7 @@ const { detectRepoProfile } = await import('../src/core/conventions.mjs')
 const { detectTemplate, checksOf } = await import('../src/core/templates.mjs')
 const { buildPlan } = await import('../src/core/plan.mjs')
 const { deriveQuestions } = await import('../src/core/questions.mjs')
+const { reviewerPrompt } = await import('../src/core/review.mjs')
 
 test('前端模块边界：features/components/pages/hooks 与 monorepo 都能分开', () => {
   assert.equal(moduleOfPath('src/features/auth/Login.tsx'), 'features/auth')
@@ -193,4 +194,22 @@ test('Angular/Svelte 有专门模板与框架检查点', () => {
   const svelte = detectTemplate('改 SvelteKit 的 +page load 和 form action', 'node')
   assert.equal(svelte.id, 'frontend-svelte')
   assert.match(svelte.touchpoints.join('\n'), /runes|load|form action/)
+})
+
+
+test('前端评审：审核员拿到视觉/边界状态/可访问性专项口径', () => {
+  const prompt = reviewerPrompt({
+    item: {
+      id: 'fe-review', title: '设置页交互', goal: '改设置页', acceptance: ['loading/error 都有'],
+      scope: ['src/pages'], workflow: { plan: { template: { id: 'frontend-ui' } }, tests: {} },
+      attachments: [{ name: 'before.png', mime: 'image/png', path: '/tmp/before.png' }],
+    },
+    reviewer: { id: 'reviewer-1', role: 'direction', label: '审核员 1' },
+    files: { files: [{ path: 'src/pages/Settings.tsx', status: 'modified', added: 10, removed: 2, inScope: true }], totals: { added: 10, removed: 2 } },
+  })
+  assert.match(prompt, /前端专项/)
+  assert.match(prompt, /loading \/ empty \/ error/)
+  assert.match(prompt, /焦点顺序|键盘可达性|ARIA/)
+  assert.match(prompt, /1 张图片附件/)
+  assert.match(prompt, /src\/pages\/Settings\.tsx/)
 })
