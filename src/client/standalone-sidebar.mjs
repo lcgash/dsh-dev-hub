@@ -17,6 +17,7 @@ const S = {
   text: T.text2,
   muted: T.text4,
   active: 'var(--devhub-sidebar-active, rgba(10,132,255,.14))',
+  activeSoft: 'rgba(10, 132, 255, .06)',
   activeText: T.brand,
   font: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif',
 }
@@ -33,7 +34,10 @@ function NavIcon({ kind }) {
   if (kind === 'list') return h('svg', p, h('path', { d: 'M8 6h12M8 12h12M8 18h12' }), h('path', { d: 'M4 6h.01M4 12h.01M4 18h.01' }))
   if (kind === 'bubble') return h('svg', p, h('path', { d: 'M20 11.5a7.5 7.5 0 0 1-8 7.5H7l-3 3v-4.2A7.5 7.5 0 1 1 20 11.5Z' }))
   if (kind === 'spark') return h('svg', p, h('path', { d: 'm12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z' }))
-  return h('svg', p, h('circle', { cx: 12, cy: 12, r: 8.5 }), h('path', { d: 'M12 8v4l2 2' }))
+  return h('svg', p,
+    h('path', { d: 'M4 7h8M17 7h3M4 17h3M12 17h8' }),
+    h('circle', { cx: 14.5, cy: 7, r: 2 }),
+    h('circle', { cx: 9, cy: 17, r: 2 }))
 }
 
 function NavRow({ item, active, badge, onClick }) {
@@ -57,7 +61,7 @@ function ChildRow({ item, active, badge, onClick }) {
   return h('button', {
     type: 'button', onClick,
     style: {
-      width: '100%', height: 30, padding: '0 8px', border: 'none', borderRadius: 8,
+      width: '100%', height: 32, padding: '0 10px', border: 'none', borderRadius: 8,
       background: active ? S.active : 'transparent', color: active ? S.activeText : S.text,
       display: 'flex', alignItems: 'center', gap: 8, font: `${active ? 600 : 500} 12px ${S.font}`,
       cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit',
@@ -117,7 +121,7 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
           onClick: () => onSelectTarget(row),
           style: {
             width: '100%', minHeight: 38, padding: '5px 9px', border: 'none', borderRadius: 9,
-            background: row.active ? S.active : 'transparent', color: row.active ? S.activeText : S.text,
+            background: row.active ? S.activeSoft : 'transparent', color: T.text,
             display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', cursor: switching ? 'wait' : 'pointer', fontFamily: 'inherit',
           },
         },
@@ -128,7 +132,7 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
           ),
           row.active ? h('span', { style: { color: S.activeText, fontSize: 12 } }, '✓') : h('span', { style: { color: S.muted, fontSize: 11 } }, '›'),
         ),
-        row.active ? h('div', { style: { margin: '2px 0 5px 26px', paddingLeft: 6, borderLeft: `1px solid ${S.border}`, display: 'flex', flexDirection: 'column', gap: 1 } },
+        row.active ? h('div', { style: { margin: '2px 0 6px 20px', paddingLeft: 10, borderLeft: `2px solid rgba(10,132,255,.16)`, display: 'flex', flexDirection: 'column', gap: 2 } },
           NAV.map((item) => h(ChildRow, {
             key: item.id, item, active: tab === item.id,
             badge: item.id === 'flows' ? counts.flows : item.id === 'sessions' ? counts.sessions : null,
@@ -218,13 +222,13 @@ export function StandaloneProjectModal({ state, onDone, onClose }) {
         mode === 'repo'
           ? h('div', { style: { display: 'flex', gap: 8 } },
             h('input', { autoFocus: true, value: repoPath, placeholder: '/Users/you/Projects/repo', onChange: (e) => setRepoPath(e.target.value), style: { ...inputStyle, flex: '1 1 auto' } }),
-            h('button', { type: 'button', disabled: picking, onClick: pickFolder, style: { height: 40, padding: '0 14px', border: `1px solid ${T.border}`, borderRadius: 10, background: T.surface, color: T.text2, cursor: picking ? 'wait' : 'pointer', fontFamily: 'inherit' } }, picking ? '选择中…' : '选择文件夹'),
+            h('button', { type: 'button', disabled: picking, onClick: pickFolder, style: { flex: '0 0 auto', height: 40, minWidth: 96, padding: '0 14px', border: `1px solid ${T.border}`, borderRadius: 10, background: T.surface, color: T.text2, cursor: picking ? 'wait' : 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' } }, picking ? '选择中…' : '选择文件夹'),
           )
           : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h('input', { autoFocus: true, value: workspaceName, placeholder: '多库项目名称，例如：go-admin', onChange: (e) => setWorkspaceName(e.target.value), style: inputStyle }),
             h('textarea', { value: workspacePaths, placeholder: '一行一个代码库绝对路径；至少 2 个', onChange: (e) => setWorkspacePaths(e.target.value), style: { ...styles.textarea, minHeight: 96, borderRadius: 11, fontFamily: 'inherit' } }),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('button', { type: 'button', disabled: picking, onClick: pickFolder, style: { height: 32, padding: '0 12px', border: `1px solid ${T.border}`, borderRadius: 9, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit' } }, picking ? '选择中…' : '+ 选择文件夹'),
+              h('button', { type: 'button', disabled: picking, onClick: pickFolder, style: { flex: '0 0 auto', height: 32, minWidth: 104, padding: '0 12px', border: `1px solid ${T.border}`, borderRadius: 9, background: T.surface, color: T.text2, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' } }, picking ? '选择中…' : '+ 选择文件夹'),
               cards.length ? h('span', { style: { font: `400 11px ${S.font}`, color: S.muted } }, '或从已登记项目添加：') : null,
               cards.slice(0, 8).map((card) => h('button', {
                 key: card.path, type: 'button', title: card.path,
