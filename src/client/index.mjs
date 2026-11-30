@@ -6217,13 +6217,12 @@ export function DevHubPage({ ctx }) {
     h('div', {
       style: {
         ...styles.pageHeader,
-        // 左/右两栏等宽，中间徽标因此正好落在头部正中（不再挤在标题后面）
-        display: 'grid',
-        gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
+        // 产品壳没有中间项目徽标/页签：标题占左侧，动作统一贴右。
+        display: 'flex',
       },
     },
       // 左：品牌 + 标题
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, overflow: 'hidden' } },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, overflow: 'hidden', flex: '1 1 auto' } },
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
           h('div', { style: styles.pageTitle }, '开发工作站'),
           h('div', {
@@ -6264,7 +6263,7 @@ export function DevHubPage({ ctx }) {
           onClick: () => setDrawerOpen((value) => !value),
           children: [
             runningCount > 0 ? h(Spinner, { key: 'spin', size: 10, tone: 'accent', style: { marginRight: 6 } }) : null,
-            `进行中 ${inProgressCount}${attentionCount > 0 ? ` · ${attentionCount} 待处理` : ''}${runningCount > 0 ? ` · ${runningCount} 开发中` : ''} ▾`,
+            `全部项目 · 进行中 ${inProgressCount}${attentionCount > 0 ? ` · ${attentionCount} 待处理` : ''}${runningCount > 0 ? ` · ${runningCount} 开发中` : ''} ▾`,
           ],
         }),
         drawerOpen ? h(FlowDrawer, {

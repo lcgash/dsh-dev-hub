@@ -992,7 +992,7 @@ test('聊天恢复：确认/计划阶段没有可操作卡片时解锁输入，�
   assert.match(chat, /conversation\?\.phase === PHASE\.confirm && pendingActionable/)
   // 输入区在锁住阶段仍给唯一能推进的动作
   assert.match(chat, /phase === PHASE\.confirm && pending[\s\S]{0,220}继续，生成计划/)
-  assert.match(chat, /phase === PHASE\.plan && pendingPlan[\s\S]{0,220}确认开工/)
+  assert.match(chat, /phase === PHASE\.plan && pendingPlan[\s\S]{0,600}确认方案并开工/)
 
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
   // 切页签/回到前台都重取 /state；只接受最后一次发起的目标响应，聊天页不回写顶栏
@@ -1260,9 +1260,10 @@ test('流程页 / 技能页头部常驻「现在管的是哪个库或多库项�
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
   // 头部徽标读 /state 的 repo + workspace，并且点击能回「流程」列表（切库入口在那里）
   const page = index.slice(index.indexOf('function DevHubPage'), index.indexOf('// Static service requirement'))
-  // 头部三栏：左右等宽，徽标落在正中（不再挤在标题后面）
-  assert.match(page, /gridTemplateColumns: 'minmax\(0, 1fr\) auto minmax\(0, 1fr\)'/)
-  assert.match(page, /justifyContent: 'center', minWidth: 0, maxWidth: 560/)
+  // 共享应用壳：项目切换在左侧栏，顶部动作贴右；旧的三栏居中标牌不再使用
+  assert.match(page, /display: 'flex'/)
+  assert.match(page, /h\(StandaloneSidebar, \{/)
+  assert.match(page, /h\(RepoScopeBadge, \{/)
   assert.match(page, /h\(RepoScopeBadge, \{/)
   assert.match(page, /repo: flowList\.repo/)
   assert.match(page, /workspace: flowList\.workspace/)
@@ -2086,7 +2087,7 @@ test('新建流程：同一 scope 也强制重建聊天，澄清期间不能生�
   assert.match(index, /setChatNonce\(\(value\) => value \+ 1\)/)
   assert.match(index, /chatNonce\}`/)
   assert.match(index, /key: `\$\{flowList\?\.repo\?\.path \?\? 'none'\}:\$\{chatScope \?\? 'new'\}:\$\{chatNonce\}`/)
-  assert.match(chat, /const busy = clarifyBusy \|\| phase === PHASE\.analyzing/)
+  assert.match(chat, /const busy = clarifyBusy \|\| designBusy \|\| phase === PHASE\.analyzing/)
   assert.match(chat, /const activeId = repoPath \? getActiveConversationId\(repoPath, scope\) : null/)
 })
 
