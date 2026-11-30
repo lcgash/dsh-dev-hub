@@ -1708,7 +1708,17 @@
     "不用先研究所有功能。先加项目，再从「需求澄清」说一句话；剩下的工作站会带你往下走。": "You do not need to learn every feature. Add a project, describe one sentence under Clarification, and the workstation guides the rest.",
     "如果还没有项目：下一步先添加项目；项目加好后回到左侧「需求澄清」，不要先去流程页空等。": "If you have no project yet, add one next; then return to Clarification instead of waiting on the Flows page.",
     "第 3 步 · 本机能力": "Step 3 · Local capabilities",
-    "第 4 步 · 选择项目": "Step 4 · Choose a project"
+    "第 4 步 · 选择项目": "Step 4 · Choose a project",
+    "目标 / 边界 / 验收": "Goal / scope / acceptance",
+    "方案 / 风险 / 回滚": "Plan / risks / rollback",
+    "步骤 / 估算 / 门禁": "Steps / estimate / gates",
+    "绑定 Claude Code": "Bind Claude Code",
+    "核心路径": "Core path",
+    "从一句话到可开工": "From one sentence to a ready start",
+    "最重要的一步：先把需求澄清到方案、验收和风险都明确，再确认开工。不要跳过方案直接写代码。": "The most important step: clarify requirements into a plan, acceptance and risks before starting. Do not skip the plan and jump into code.",
+    "中间这条“从需求到方案”的路径是最重要的；先把它走完，再进入开发。": "The middle path from requirement to plan matters most; finish it before development.",
+    "开始：添加项目": "Start: add a project",
+    "收尾：继续推进": "Finish: continue"
   },
   "templates": {
     "兼容：{value1}": "Compatibility: {value1}",

@@ -163,29 +163,63 @@ function StepIntro({ onNext, onSkip }) {
   )
 }
 
+function FlowNode({ icon, title, hint, last = false }) {
+  return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 0', minWidth: 0 } },
+    h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, textAlign: 'center' } },
+      h('span', { style: { width: 32, height: 32, borderRadius: 10, background: M.accentSoft, color: M.accent, display: 'grid', placeItems: 'center' } }, icon),
+      h('span', { style: { font: `650 12px ${M.font}`, color: M.text, lineHeight: 1.3 } }, title),
+      h('span', { style: { font: `400 10px/1.4 ${M.font}`, color: M.secondary } }, hint),
+    ),
+    last ? null : h('span', { 'aria-hidden': true, style: { flex: '0 0 10px', color: M.tertiary, font: `600 12px ${M.font}` } }, '›'),
+  )
+}
+
+function CoreFlow() {
+  const nodes = [
+    { icon: '✦', title: '需求澄清', hint: '目标 / 边界 / 验收' },
+    { icon: '▤', title: '技术方案', hint: '方案 / 风险 / 回滚' },
+    { icon: '☰', title: '开发计划', hint: '步骤 / 估算 / 门禁' },
+    { icon: '▶', title: '确认开工', hint: '绑定 Claude Code' },
+  ]
+  return h('div', {
+    style: {
+      marginTop: 18, padding: '14px 16px 15px', borderRadius: 16,
+      background: 'linear-gradient(135deg, rgba(10,132,255,.06), rgba(94,92,230,.05))',
+      border: `1px solid ${M.border}`,
+    },
+  },
+    h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+      h('span', { style: { font: `600 10px ${M.font}`, color: M.accent, letterSpacing: '.06em', textTransform: 'uppercase' } }, '核心路径'),
+      h('span', { style: { font: `650 14px ${M.font}`, color: M.text, letterSpacing: '-.015em' } }, '从一句话到可开工'),
+    ),
+    h('div', { style: { display: 'flex', alignItems: 'stretch', gap: 2, marginTop: 14 } },
+      nodes.map((node, index) => h(FlowNode, { key: node.title, ...node, last: index === nodes.length - 1 }))),
+    h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: `1px solid ${M.border}`, font: `400 11px/1.55 ${M.font}`, color: M.secondary } },
+      '最重要的一步：先把需求澄清到方案、验收和风险都明确，再确认开工。不要跳过方案直接写代码。'),
+  )
+}
+
 function StepUsage({ onNext, onBack }) {
   const rows = [
-    { n: '1', title: '添加项目', text: '点侧栏「+ 添加项目」，选择单库或多库项目；文件夹可以直接选。' },
-    { n: '2', title: '需求澄清', text: '点侧栏「需求澄清」→「开始新的需求澄清」，用一句话说清要做什么。' },
-    { n: '3', title: '扫仓库并追问', text: '工作站会先扫候选文件，再只问影响实现/验收的问题；范围确认后生成计划。' },
-    { n: '4', title: '确认开工', text: '确认计划后点「确认开工」，工作站创建流程并绑定 Claude Code。' },
-    { n: '5', title: '继续推进', text: '在「流程」里看进度；完成后点「继续推进」走评审、测试验证，最后生成报告。' },
+    { n: '＋', title: '开始：添加项目', text: '点侧栏「+ 添加项目」，选择单库或多库项目；文件夹可以直接选。' },
+    { n: '✓', title: '收尾：继续推进', text: '在「流程」里看进度；完成后点「继续推进」走评审、测试验证，最后生成报告。' },
   ]
   return h('div', { key: 'usage', className: 'devhub-onboarding-step' },
     h('div', { style: { font: `600 12px ${M.font}`, letterSpacing: '.08em', color: M.accent, textTransform: 'uppercase' } }, '第 2 步 · 怎么开始'),
     h('h1', { style: { margin: '10px 0 0', font: `700 clamp(30px, 4.5vw, 40px)/1.1 ${M.font}`, letterSpacing: '-0.03em', color: M.text } }, '第一次用，按这个顺序走。'),
-    h('p', { style: { margin: '12px 0 0', font: `400 15px/1.55 ${M.font}`, color: M.secondary } }, '不用先研究所有功能。先加项目，再从「需求澄清」说一句话；剩下的工作站会带你往下走。'),
-    h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 22 } },
-      rows.map((row) => h('div', { key: row.n, style: { display: 'flex', gap: 12, alignItems: 'flex-start', padding: '10px 12px', borderRadius: 13, background: M.cardSolid, border: `1px solid ${M.border}` } },
-        h('span', { style: { width: 24, height: 24, flex: '0 0 24px', borderRadius: 999, background: M.accentSoft, color: M.accent, display: 'grid', placeItems: 'center', font: `650 11px ${M.font}` } }, row.n),
+    h('p', { style: { margin: '12px 0 0', font: `400 15px/1.55 ${M.font}`, color: M.secondary } }, '中间这条“从需求到方案”的路径是最重要的；先把它走完，再进入开发。'),
+    h(CoreFlow, null),
+    h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 } },
+      rows.map((row) => h('div', { key: row.title, style: { display: 'flex', gap: 12, alignItems: 'flex-start', padding: '9px 12px', borderRadius: 12, background: M.cardSolid, border: `1px solid ${M.border}` } },
+        h('span', { style: { width: 22, height: 22, flex: '0 0 22px', borderRadius: 999, background: M.accentSoft, color: M.accent, display: 'grid', placeItems: 'center', font: `650 10px ${M.font}` } }, row.n),
         h('div', null,
-          h('div', { style: { font: `650 13px ${M.font}`, color: M.text } }, row.title),
-          h('div', { style: { marginTop: 2, font: `400 12px/1.55 ${M.font}`, color: M.secondary } }, row.text),
+          h('div', { style: { font: `650 12px ${M.font}`, color: M.text } }, row.title),
+          h('div', { style: { marginTop: 2, font: `400 11px/1.5 ${M.font}`, color: M.secondary } }, row.text),
         ),
       ))),
-    h('div', { style: { marginTop: 18, padding: '10px 12px', borderRadius: 12, background: 'rgba(10,132,255,.08)', font: `400 12px/1.55 ${M.font}`, color: M.secondary } },
+    h('div', { style: { marginTop: 14, padding: '10px 12px', borderRadius: 12, background: 'rgba(10,132,255,.08)', font: `400 11px/1.55 ${M.font}`, color: M.secondary } },
       '如果还没有项目：下一步先添加项目；项目加好后回到左侧「需求澄清」，不要先去流程页空等。'),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 22 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 18 } },
       h(PrimaryButton, { onClick: onNext }, '继续'),
       h(TextButton, { onClick: onBack }, '上一步'),
     ),
