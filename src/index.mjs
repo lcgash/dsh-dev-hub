@@ -810,27 +810,31 @@ async function regenerateItemTitle(ctx, repo, item) {
  * 优先问 llm 服务；拿不到能力信息按"不支持"处理，并给出可读原因。
  */
 async function attachmentCapabilities(ctx) {
+  // 能力探测两边同构：Onboarding 和设置页都依赖 engines/runtime，不能只有独立版返回。
+  const [claude, codex, pi, git] = await Promise.all([which('claude'), which('codex'), which('pi'), which('git')])
+  const host = {
+    standalone: STANDALONE_HOST,
+    engines: {
+      dsh: !STANDALONE_HOST,
+      claude: Boolean(claude),
+      codex: Boolean(codex),
+      pi: Boolean(pi),
+    },
+    runtime: {
+      node: process.version,
+      git: Boolean(git),
+    },
+    permissions: ['auto', 'acceptEdits', 'bypassPermissions'],
+    files: { supported: true },
+  }
   if (STANDALONE_HOST) {
-    const [claude, codex, pi] = await Promise.all([which('claude'), which('codex'), which('pi')])
     return {
+      ...host,
       model: null,
-      standalone: true,
-      engines: {
-        dsh: false,
-        claude: Boolean(claude),
-        codex: Boolean(codex),
-        pi: Boolean(pi),
-      },
-      runtime: {
-        node: process.version,
-        git: (await which('git')) ? true : false,
-      },
-      permissions: ['auto', 'acceptEdits', 'bypassPermissions'],
       // Claude Code 能读图片；没有 Claude 时不要假装支持。
       images: claude
         ? { supported: true, reason: null }
         : { supported: false, reason: '未检测到 claude 命令：请先安装 Claude Code CLI 并登录' },
-      files: { supported: true },
     }
   }
   const selection = ctx.get('agentDefaultModel')?.currentSelection?.() ?? null
@@ -838,33 +842,33 @@ async function attachmentCapabilities(ctx) {
     ? { provider: String(selection.provider), model: String(selection.model) }
     : null
   if (!model) {
-    return { model: null, images: { supported: false, reason: '没有读到当前模型，无法判断图片能力' }, files: { supported: true } }
+    return { ...host, model: null, images: { supported: false, reason: '没有读到当前模型，无法判断图片能力' } }
   }
   const llm = ctx.get('llm')
   if (!llm?.resolveModelInfo) {
-    return { model, images: { supported: false, reason: '当前 DSH 版本没有暴露模型能力查询，图片按不支持处理' }, files: { supported: true } }
+    return { ...host, model, images: { supported: false, reason: '当前 DSH 版本没有暴露模型能力查询，图片按不支持处理' } }
   }
   try {
     const info = await llm.resolveModelInfo(model.provider, model.model)
     const modalities = Array.isArray(info?.inputModalities) ? info.inputModalities.map(String) : null
     if (!modalities) {
-      return { model, images: { supported: false, reason: '当前模型没有声明图片输入能力' }, files: { supported: true } }
+      return { ...host, model, images: { supported: false, reason: '当前模型没有声明图片输入能力' } }
     }
     const supported = modalities.includes('image')
     return {
+      ...host,
       model,
       images: {
         supported,
         reason: supported ? null : `当前模型未声明图片输入能力（${modalities.join('、') || '未知'}）`,
         modalities,
       },
-      files: { supported: true },
     }
   } catch (error) {
     return {
+      ...host,
       model,
       images: { supported: false, reason: `查询模型能力失败：${String(error?.message ?? error)}` },
-      files: { supported: true },
     }
   }
 }

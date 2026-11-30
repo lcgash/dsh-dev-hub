@@ -1696,7 +1696,19 @@
     "一行一个成员库绝对路径；至少 2 个": "One absolute member path per line; at least 2",
     "保存成员": "Save members",
     "还没有多库项目": "No workspace yet",
-    "还没有单库项目": "No single-repo project yet"
+    "还没有单库项目": "No single-repo project yet",
+    "点侧栏「+ 添加项目」，选择单库或多库项目；文件夹可以直接选。": "Click \"+ Add project\" in the sidebar, choose a single repo or workspace; the folder picker is available.",
+    "点侧栏「需求澄清」→「开始新的需求澄清」，用一句话说清要做什么。": "Click \"Clarification\" → \"Start a new clarification\" and describe the task in one sentence.",
+    "扫仓库并追问": "Scan and ask",
+    "工作站会先扫候选文件，再只问影响实现/验收的问题；范围确认后生成计划。": "The workstation scans candidate files, asks only questions that affect implementation/acceptance, then generates a plan.",
+    "确认计划后点「确认开工」，工作站创建流程并绑定 Claude Code。": "After confirming the plan, click \"Start\" to create the flow and bind Claude Code.",
+    "在「流程」里看进度；完成后点「继续推进」走评审、测试验证，最后生成报告。": "Track progress under \"Flows\"; when done, click \"Continue\" for review, tests and the final report.",
+    "第 2 步 · 怎么开始": "Step 2 · How to start",
+    "第一次用，按这个顺序走。": "First time? Follow this order.",
+    "不用先研究所有功能。先加项目，再从「需求澄清」说一句话；剩下的工作站会带你往下走。": "You do not need to learn every feature. Add a project, describe one sentence under Clarification, and the workstation guides the rest.",
+    "如果还没有项目：下一步先添加项目；项目加好后回到左侧「需求澄清」，不要先去流程页空等。": "If you have no project yet, add one next; then return to Clarification instead of waiting on the Flows page.",
+    "第 3 步 · 本机能力": "Step 3 · Local capabilities",
+    "第 4 步 · 选择项目": "Step 4 · Choose a project"
   },
   "templates": {
     "兼容：{value1}": "Compatibility: {value1}",
