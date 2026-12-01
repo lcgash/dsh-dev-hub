@@ -22,10 +22,12 @@ const S = {
   font: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif',
 }
 
+// 按使用优先级排序：流程是默认落点与日常入口；需求澄清是创建新工作的起点；
+// 会话只在需要接管运行中会话时打开；设置是低频配置，放最后。
 const NAV = [
   { id: 'flows', label: '流程', icon: 'list' },
-  { id: 'sessions', label: '会话', icon: 'bubble' },
   { id: 'clarify', label: '需求澄清', icon: 'spark' },
+  { id: 'sessions', label: '会话', icon: 'bubble' },
   { id: 'settings', label: '设置', icon: 'gear' },
 ]
 
