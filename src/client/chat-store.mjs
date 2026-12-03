@@ -53,6 +53,61 @@ function newId() {
   return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 }
 
+function clampPlan(plan) {
+  if (!plan || typeof plan !== 'object') return plan
+  return {
+    ...plan,
+    steps: (plan.steps ?? []).slice(0, 30),
+    acceptance: (plan.acceptance ?? []).slice(0, 20),
+    risks: (plan.risks ?? []).slice(0, 20),
+  }
+}
+
+/**
+ * 方案对象会随计划卡写进 localStorage：限制数组与长文本，避免一段方案把配额撑爆。
+ * 语义字段（basisHash/status/approvedAt）原样保留，否则刷新后无法对照基线。
+ */
+function clampDesign(design) {
+  if (!design || typeof design !== 'object') return null
+  const short = (value, max = 4000) => (typeof value === 'string' ? value.slice(0, max) : value ?? '')
+  const list = (value, max) => (Array.isArray(value) ? value.slice(0, max) : [])
+  return {
+    ...design,
+    summary: short(design.summary, 2000),
+    current: short(design.current, 4000),
+    compatibility: short(design.compatibility, 4000),
+    rollback: short(design.rollback, 4000),
+    approvalNote: short(design.approvalNote, 400),
+    options: list(design.options, 3),
+    changes: list(design.changes, 50),
+    contracts: list(design.contracts, 12),
+    verification: list(design.verification, 20),
+    assumptions: list(design.assumptions, 12),
+    openQuestions: list(design.openQuestions, 12),
+    nonGoals: list(design.nonGoals, 12),
+  }
+}
+
+function clampPendingPlan(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    id: raw.id ?? null,
+    plan: clampPlan(raw.plan),
+    design: clampDesign(raw.design),
+    designPolicy: raw.designPolicy && typeof raw.designPolicy === 'object'
+      ? {
+          mode: String(raw.designPolicy.mode ?? '').slice(0, 20),
+          required: Boolean(raw.designPolicy.required),
+          reason: String(raw.designPolicy.reason ?? '').slice(0, 400),
+          signals: Array.isArray(raw.designPolicy.signals) ? raw.designPolicy.signals.slice(0, 6) : [],
+        }
+      : null,
+    designError: typeof raw.designError === 'string' ? raw.designError.slice(0, 600) : '',
+    designWarning: typeof raw.designWarning === 'string' ? raw.designWarning.slice(0, 600) : '',
+    approvalNote: typeof raw.approvalNote === 'string' ? raw.approvalNote.slice(0, 400) : '',
+  }
+}
+
 function clampMessage(message) {
   if (!message || typeof message !== 'object') return null
   const copy = { ...message }
@@ -71,14 +126,18 @@ function clampMessage(message) {
       questions: (copy.recon.questions ?? []).slice(0, 6),
     }
   }
-  if (copy.plan && typeof copy.plan === 'object') {
-    copy.plan = {
-      ...copy.plan,
-      steps: (copy.plan.steps ?? []).slice(0, 30),
-      acceptance: (copy.plan.acceptance ?? []).slice(0, 20),
-      risks: (copy.plan.risks ?? []).slice(0, 20),
+  if (copy.plan && typeof copy.plan === 'object') copy.plan = clampPlan(copy.plan)
+  if (copy.design && typeof copy.design === 'object') copy.design = clampDesign(copy.design)
+  if (copy.designPolicy && typeof copy.designPolicy === 'object') {
+    copy.designPolicy = {
+      mode: String(copy.designPolicy.mode ?? '').slice(0, 20),
+      required: Boolean(copy.designPolicy.required),
+      reason: String(copy.designPolicy.reason ?? '').slice(0, 400),
+      signals: Array.isArray(copy.designPolicy.signals) ? copy.designPolicy.signals.slice(0, 6) : [],
     }
   }
+  if (typeof copy.designError === 'string' && copy.designError.length > 600) copy.designError = copy.designError.slice(0, 600)
+  if (typeof copy.designWarning === 'string' && copy.designWarning.length > 600) copy.designWarning = copy.designWarning.slice(0, 600)
   return copy
 }
 
@@ -122,7 +181,7 @@ function normalizeConversation(raw) {
     selectedFiles: Array.isArray(raw.selectedFiles) ? raw.selectedFiles : [],
     scopeList: Array.isArray(raw.scopeList) ? raw.scopeList : [],
     pending: raw.pending ?? null,
-    pendingPlan: raw.pendingPlan ?? null,
+    pendingPlan: clampPendingPlan(raw.pendingPlan),
     // 这段澄清已经创建的流程：用于「需求澄清」工作区显示真实状态，而不是永远「计划待确认」
     flowId: typeof raw.flowId === 'string' ? raw.flowId.slice(0, 120) : null,
     flowTitle: typeof raw.flowTitle === 'string' ? raw.flowTitle.slice(0, MAX_TITLE) : '',

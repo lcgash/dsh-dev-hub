@@ -7,7 +7,7 @@
 import { useState } from 'react'
 import { h } from './i18n.mjs'
 import { API } from '../shared/api.mjs'
-import { T, api, errorText, styles } from './common.mjs'
+import { T, api, errorText, statusText, styles } from './common.mjs'
 import { askConfirm } from './confirm.mjs'
 
 const S = {
@@ -22,11 +22,11 @@ const S = {
   font: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif',
 }
 
-// 按使用优先级排序：流程是默认落点与日常入口；需求澄清是创建新工作的起点；
+// 按工作顺序排序：需求是创建新工作的起点；工作流是日常落点；
 // 会话只在需要接管运行中会话时打开；设置是低频配置，放最后。
 const NAV = [
-  { id: 'flows', label: '流程', icon: 'list' },
-  { id: 'clarify', label: '需求澄清', icon: 'spark' },
+  { id: 'clarify', label: '需求', icon: 'spark' },
+  { id: 'flows', label: '工作流', icon: 'list' },
   { id: 'sessions', label: '会话', icon: 'bubble' },
   { id: 'settings', label: '设置', icon: 'gear' },
 ]
@@ -59,9 +59,10 @@ function NavRow({ item, active, badge, onClick }) {
   )
 }
 
-function ChildRow({ item, active, badge, onClick }) {
+function ChildRow({ item, active, badge, badgeTitle, onClick }) {
   return h('button', {
     type: 'button', onClick,
+    ...(badge && badgeTitle ? { title: badgeTitle } : {}),
     style: {
       width: '100%', height: 32, padding: '0 10px', border: 'none', borderRadius: 8,
       background: active ? S.active : 'transparent', color: active ? S.activeText : S.text,
@@ -72,6 +73,28 @@ function ChildRow({ item, active, badge, onClick }) {
     h('span', { style: { display: 'inline-flex', width: 16, color: active ? S.activeText : S.muted } }, h(NavIcon, { kind: item.icon })),
     h('span', { style: { flex: '1 1 auto' } }, item.label),
     badge ? h('span', { style: { minWidth: 18, height: 17, padding: '0 5px', borderRadius: 8, background: active ? 'rgba(10,132,255,.22)' : 'rgba(60,60,67,.10)', color: active ? S.activeText : S.muted, font: `600 10px ${S.font}`, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, String(badge)) : null,
+  )
+}
+
+function FlowNavRow({ flow, active, onClick }) {
+  const status = String(flow?.status ?? '')
+  const dot = status === 'done' ? T.ok
+    : status === 'blocked' ? T.danger
+      : ['developing', 'reviewing', 'verifying'].includes(status) ? T.brand
+        : T.warnText
+  const title = String(flow?.title ?? flow?.id ?? '未命名流程')
+  return h('button', {
+    type: 'button', onClick,
+    title: `${title}${status ? ` · ${statusText(status)}` : ''}`,
+    style: {
+      width: '100%', minHeight: 26, padding: '3px 8px', border: 'none', borderRadius: 6,
+      background: active ? S.active : 'transparent', color: active ? S.activeText : T.text2,
+      display: 'flex', alignItems: 'center', gap: 7, textAlign: 'left',
+      font: `${active ? 500 : 400} 11.5px ${S.font}`, cursor: 'pointer', fontFamily: 'inherit',
+    },
+  },
+    h('span', { style: { width: 6, height: 6, flex: '0 0 6px', borderRadius: 999, background: dot } }),
+    h('span', { style: { minWidth: 0, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
   )
 }
 
@@ -93,7 +116,7 @@ function projectRows(state) {
   return rows
 }
 
-export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProject, onManageProjects, switching = false, counts = {} }) {
+export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProject, onManageProjects, switching = false, counts = {}, activeFlowId = null, onOpenFlow = null }) {
   const rows = projectRows(state)
   return h('aside', {
     className: 'devhub-sidebar',
@@ -135,11 +158,50 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
           row.active ? h('span', { style: { color: S.activeText, fontSize: 12 } }, '✓') : h('span', { style: { color: S.muted, fontSize: 11 } }, '›'),
         ),
         row.active ? h('div', { style: { margin: '2px 0 6px 20px', paddingLeft: 10, borderLeft: `2px solid rgba(10,132,255,.16)`, display: 'flex', flexDirection: 'column', gap: 2 } },
-          NAV.map((item) => h(ChildRow, {
-            key: item.id, item, active: tab === item.id,
-            badge: item.id === 'flows' ? counts.flows : item.id === 'sessions' ? counts.sessions : null,
-            onClick: () => onTab(item.id),
-          }))) : null,
+          NAV.map((item) => {
+            const badge = item.id === 'flows' ? counts.flows : item.id === 'sessions' ? counts.sessions : null
+            const badgeTitle = badge
+              ? (item.id === 'flows'
+                ? `${badge} 个进行中/待处理的工作流`
+                : `${badge} 个运行中的会话`)
+              : null
+            const flows = item.id === 'flows' ? (state?.items ?? []).filter((flow) => flow?.id) : []
+            const shownFlows = flows.slice(0, 8)
+            return h('div', { key: item.id },
+              h(ChildRow, {
+                item, active: tab === item.id,
+                badge, badgeTitle,
+                onClick: () => onTab(item.id),
+              }),
+              shownFlows.length
+                ? h('div', {
+                  style: {
+                    margin: '1px 0 4px 20px',
+                    paddingLeft: 9,
+                    borderLeft: `1px solid ${S.border}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 1,
+                  },
+                },
+                  shownFlows.map((flow) => h(FlowNavRow, {
+                    key: flow.id,
+                    flow,
+                    active: activeFlowId === flow.id,
+                    onClick: () => onOpenFlow?.(flow.id),
+                  })),
+                  flows.length > shownFlows.length
+                    ? h('button', {
+                      type: 'button',
+                      title: `还有 ${flows.length - shownFlows.length} 个工作流，打开工作流列表查看`,
+                      onClick: () => onTab('flows'),
+                      style: { height: 24, padding: '2px 8px', border: 'none', borderRadius: 6, background: 'transparent', color: S.muted, font: `400 11px ${S.font}`, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit' },
+                    }, `+${flows.length - shownFlows.length}`)
+                    : null,
+                )
+                : null,
+            )
+          })) : null,
       )) : h('div', { style: { padding: '8px 10px', font: `400 11px ${S.font}`, color: S.muted } }, '还没有项目'),
     ),
     h('div', { style: { display: 'flex', gap: 6, margin: '4px 6px 0' } },

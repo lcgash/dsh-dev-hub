@@ -109,8 +109,8 @@ test('切走页签：未返回的澄清/计划结果写回 chat store，不写�
   assert.match(chat, /const mountedRef = useRef\(false\)/)
   assert.match(chat, /mountedRef\.current = true[\s\S]{0,120}mountedRef\.current = false/)
   assert.match(chat, /function runIsCurrent\(run\) \{\n    if \(!mountedRef\.current\) return false/)
-  assert.match(chat, /function persistPlanToOrigin\(run, \{ plan, files, answers, scopeList, pending \}\)/)
-  assert.match(chat, /persistPlanToOrigin\(run, \{ plan, files, answers, scopeList: scopes, pending \}\)/)
+  assert.match(chat, /function persistPlanToOrigin\(run, \{ plan, files, answers, scopeList, pending, design = null/)
+  assert.match(chat, /persistPlanToOrigin\(run, \{ plan, files, answers, scopeList: scopes, pending, design, designPolicy: policy, designError, designWarning \}\)/)
   assert.match(chat, /persistClarifyToOrigin\(run, payload/)
   // 澄清等待时轮询真实 Claude 会话记录，不只显示转圈
   assert.match(chat, /API\.liveTranscript/)

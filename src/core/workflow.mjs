@@ -21,6 +21,11 @@ export function missingForChatStart(item) {
   if (!workflow.plan?.summary) missing.push('开发计划摘要为空')
   if (!item.acceptance?.length) missing.push('验收标准为空')
   if (!item.scope?.length) missing.push('还没有确认要改的目录或模块')
+  // 新的聊天流程会带 design；旧流程没有该字段，保持 legacy 行为不阻塞
+  const design = workflow.design
+  if (design && design.required && !['approved', 'skipped'].includes(design.status)) {
+    missing.push('还没有确认实施方案')
+  }
   return missing
 }
 

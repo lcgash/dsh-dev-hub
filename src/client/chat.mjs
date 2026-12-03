@@ -41,11 +41,13 @@ import {
   styles,
   uniqueTokens,
 } from './common.mjs'
+import { askConfirm } from './confirm.mjs'
 import {
   MAX_QUESTIONS,
   PHASE,
   confidenceText,
   confirmAndStart,
+  generateDesign,
   generatePlan,
   planMessage,
   probeCode,
@@ -58,6 +60,8 @@ import {
   userMessage,
 } from './chat-flow.mjs'
 import { launchClaudePrompt, launchDevSession, launchExternalPrompt, launchPrompt } from './session.mjs'
+import { designPolicy } from '../core/design.mjs'
+import { INTENT_LABEL } from '../core/intent.mjs'
 import { clearConversationJob, getActiveChat, getActiveConversationId, getConversation, listChats, saveChat, selectChat, startNewChat, titleOf } from './chat-store.mjs'
 import { ATTACHMENT_MAX_BYTES, attachmentLabel, isImageAttachment, normalizeAttachments } from '../shared/attachment.mjs'
 
@@ -102,6 +106,14 @@ function engineName(engine) {
 
 const STANDALONE_CLIENT = Boolean(globalThis.__DEVHUB_STANDALONE__)
 
+const INTENT_CHOICE_OPTIONS = [
+  { id: 'auto', label: '自动识别' },
+  { id: 'analysis', label: INTENT_LABEL.analysis },
+  { id: 'bug', label: INTENT_LABEL.bug },
+  { id: 'feature', label: INTENT_LABEL.feature },
+  { id: 'refactor', label: INTENT_LABEL.refactor },
+]
+
 const DEV_ENGINE_OPTIONS = [
   { id: 'dsh', label: 'DSH' },
   { id: 'claude', label: 'Claude Code' },
@@ -117,6 +129,14 @@ function clarifyElapsed(ms) {
 
 function clarifyEngineTone(engine) {
   return engine === 'local' ? 'warn' : engine === 'dsh' || engine === 'dsh-llm' || ['claude', 'codex', 'pi'].includes(engine) ? 'accent' : 'neutral'
+}
+
+/** 长任务进度用“正在做什么”的正常叙述，不把内部调度细节（上一轮请求/收尾）暴露给用户。 */
+function jobProgressLabel(job) {
+  const round = Number(job?.round) || 1
+  if (job?.kind === 'clarify') return `正在分析仓库，准备第 ${round} 轮澄清问题…`
+  if (job?.kind === 'plan') return '正在生成开发计划…'
+  return '正在分析仓库…'
 }
 
 
@@ -201,9 +221,10 @@ const S = {
   userBubble: {
     maxWidth: '78%',
     overflowWrap: 'anywhere',
-    // 跟随主题：浅色淡紫底 + 深字，深色深紫底 + 浅字；不能亮底 + 主题浅字
-    background: 'color-mix(in srgb, #6049e7 22%, var(--dsw-alias-bg-layer-1, #ffffff))',
-    border: '1px solid color-mix(in srgb, #6049e7 30%, var(--dsw-alias-border-l1, #e9eaec))',
+    // 跟随工作站品牌色：独立版是 macOS 蓝，DSH 插件是品牌紫；不能硬编码紫色。
+    // 与 surface 混合，暗色主题下自动变成深色品牌底，而不是固定亮紫底。
+    background: `color-mix(in srgb, ${T.brand} 14%, ${T.surface})`,
+    border: `1px solid color-mix(in srgb, ${T.brand} 24%, ${T.border})`,
     color: T.text,
     borderRadius: '12px 12px 4px 12px',
     padding: '10px 14px',
@@ -458,6 +479,12 @@ function MessageRow({
   onAdjustScope,
   syncBeforeStart = true,
   onSyncBeforeStartChange,
+  designBusy = false,
+  designNote = '',
+  designError = '',
+  onDesignNoteChange,
+  onGenerateDesign,
+  onChangeIntent,
   clarifyBusy = false,
   onPreviewAttachment = null,
   onClarifyPick,
@@ -562,6 +589,15 @@ function MessageRow({
         onSyncBeforeStartChange,
         onStartPlan,
         onAdjustScope,
+        design: msg.design ?? null,
+        designPolicy: msg.designPolicy ?? null,
+        designError: msg.designError ?? '',
+        designWarning: msg.designWarning ?? '',
+        designBusy,
+        designNote,
+        onDesignNoteChange,
+        onGenerateDesign,
+        onChangeIntent,
       }),
     )
   }
@@ -1011,10 +1047,155 @@ function QuestionsCard({ questions, answers, live, busy, onAnswer, onGeneratePla
 }
 
 /**
+ * 方案区块：方向优先于步骤。用户确认整张卡（方案 + 计划）后才开工。
+ * 这里只渲染 Host 规范化后的 design，不在客户端重写方案规则。
+ */
+export function DesignBlock({ design, policy, live, busy, error, warning = '', note, onNoteChange, onGenerate }) {
+  const mode = policy?.mode ?? design?.mode ?? 'optional'
+  const degraded = Boolean(design?.degraded)
+  const changes = Array.isArray(design?.changes) ? design.changes : []
+  const contracts = Array.isArray(design?.contracts) ? design.contracts : []
+  const verification = Array.isArray(design?.verification) ? design.verification : []
+  const assumptions = Array.isArray(design?.assumptions) ? design.assumptions : []
+  const openQuestions = Array.isArray(design?.openQuestions) ? design.openQuestions : []
+  const options = Array.isArray(design?.options) ? design.options : []
+  const box = { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10, padding: '12px 14px', borderRadius: T.rBase, border: `1px solid ${T.borderSoft}`, background: T.surface2 }
+  const label = { fontSize: T.font.xs, fontWeight: 600, color: T.text4 }
+  const line = { fontSize: T.font.sm, color: T.text2, lineHeight: 1.6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
+  const list = { margin: '2px 0 0', paddingLeft: 18, fontSize: T.font.xs, color: T.text2, lineHeight: 1.6 }
+
+  if (!design) {
+    const required = mode === 'required'
+    return h('div', { style: box },
+      h('div', { style: styles.row },
+        h(IconSeat, { size: 24, tone: required ? 'warn' : 'accent' }, '◇'),
+        h('strong', { style: styles.sectionTitle }, '实施方案'),
+        h(Pill, { tone: required ? 'warn' : 'neutral' }, required ? '需要确认方向' : '可选'),
+      ),
+      h('div', { style: list },
+        required
+          ? '这个改动需要先确认实现方向：还没有生成实施方案，直接开工有做偏的风险。'
+          : '小改动：可以直接开工；也可以先生成实施方案，把改动点与验证方式写清楚。',
+      ),
+      error ? h('div', { style: styles.smallDanger }, error) : null,
+      h('div', { style: styles.row },
+        h(Button, {
+          primary: required,
+          disabled: !live || busy,
+          onClick: onGenerate,
+          children: busy ? '正在生成实施方案…' : '生成实施方案',
+        }),
+        required ? h('span', { style: styles.smallMuted }, '生成后才能确认开工') : null,
+      ),
+    )
+  }
+
+  const skipped = design.status === 'skipped'
+  if (skipped) {
+    return h('div', { style: box },
+      h('div', { style: styles.row },
+        h(IconSeat, { size: 24, tone: 'warn' }, '◇'),
+        h('strong', { style: styles.sectionTitle }, '实施方案'),
+        h(Pill, { tone: 'warn' }, '已跳过'),
+      ),
+      h('div', { style: styles.smallMuted }, `本次跳过方案确认：${design.skipped?.reason || '未记录原因'}`),
+    )
+  }
+  const approved = design.status === 'approved'
+
+  return h('div', { style: box },
+    h('div', { style: styles.row },
+      h(IconSeat, { size: 24, tone: degraded ? 'warn' : approved ? 'ok' : 'accent' }, '◇'),
+      h('strong', { style: styles.sectionTitle }, '实施方案'),
+      h(Pill, { tone: degraded ? 'warn' : approved ? 'ok' : 'accent' }, degraded ? '规则兜底' : approved ? '已确认' : '待确认'),
+      !approved && mode === 'required' ? h(Pill, { tone: 'warn' }, '必须确认') : null,
+      h('div', { style: styles.spacer }),
+      live
+        ? h(Button, { style: { height: 26, padding: '0 8px', fontSize: T.font.xs }, disabled: busy, onClick: onGenerate, children: busy ? '生成中…' : '重新生成' })
+        : null,
+    ),
+    degraded
+      ? h('div', { style: { ...styles.smallDanger, fontSize: T.font.xs } },
+        '方案生成失败，已按规则兜底整理；请重点看假设与未决问题，必要时重新生成。',
+        warning ? h('div', { style: { marginTop: 2, color: T.text3, fontWeight: 400 } }, `原因：${warning}`) : null)
+      : null,
+    error ? h('div', { style: styles.smallDanger }, error) : null,
+    design.summary ? h('div', { style: line }, design.summary) : null,
+    design.current
+      ? h('div', null, h('div', { style: label }, '现状与根因'), h('div', { style: line }, design.current))
+      : null,
+    changes.length
+      ? h('div', null,
+        h('div', { style: label }, '改动点'),
+        h('ul', { style: list }, changes.slice(0, 20).map((change, index) => h('li', { key: `${change.path}-${index}` },
+          h('span', { style: styles.mono }, change.path),
+          change.symbol ? `（${change.symbol}）` : '',
+          ` · ${change.action}`,
+          change.why ? ` —— ${change.why}` : '',
+        ))),
+        changes.length > 20 ? h('span', { style: styles.smallMuted }, `…还有 ${changes.length - 20} 个`) : null,
+      )
+      : null,
+    contracts.length
+      ? h('div', null,
+        h('div', { style: label }, '契约 / 数据 / 兼容'),
+        h('ul', { style: list }, contracts.slice(0, 10).map((contract, index) => h('li', { key: index },
+          `[${contract.kind}] ${contract.detail}${contract.migration ? `；迁移：${contract.migration}` : ''}`,
+        ))),
+        design.compatibility ? h('div', { style: line }, `兼容：${design.compatibility}`) : null,
+        design.rollback ? h('div', { style: line }, `回滚：${design.rollback}`) : null,
+      )
+      : (design.compatibility || design.rollback
+        ? h('div', null,
+          h('div', { style: label }, '兼容与回滚'),
+          design.compatibility ? h('div', { style: line }, `兼容：${design.compatibility}`) : null,
+          design.rollback ? h('div', { style: line }, `回滚：${design.rollback}`) : null,
+        )
+        : null),
+    verification.length
+      ? h('div', null,
+        h('div', { style: label }, '验证方式'),
+        h('ul', { style: list }, verification.slice(0, 12).map((entry, index) => h('li', { key: index },
+          entry.acceptance ? `[${entry.acceptance}] ` : '',
+          entry.how,
+          entry.testPath ? h('span', { style: { ...styles.mono, marginLeft: 6 } }, entry.testPath) : null,
+        ))),
+      )
+      : null,
+    assumptions.length || openQuestions.length
+      ? h('div', null,
+        assumptions.length ? h('div', { style: styles.smallMuted }, `假设：${assumptions.slice(0, 6).join('；')}`) : null,
+        openQuestions.length ? h('div', { style: styles.smallDanger, fontSize: T.font.xs }, `未决：${openQuestions.slice(0, 6).join('；')}`) : null,
+      )
+      : null,
+    options.length
+      ? h('details', { style: { marginTop: 2 } },
+        h('summary', { style: { cursor: 'pointer', fontSize: T.font.xs, color: T.text2 } }, '考虑过但不采用的备选方案'),
+        h('ul', { style: list }, options.map((option, index) => h('li', { key: option.id ?? index },
+          `${option.title}${option.summary ? `：${option.summary}` : ''}${option.whyNot ? `（不选：${option.whyNot}）` : ''}`,
+        ))),
+      )
+      : null,
+    live
+      ? h('div', { style: { marginTop: 4 } },
+        h('div', { style: label }, '方案确认备注（可选）'),
+        h('textarea', {
+          value: String(note ?? ''),
+          disabled: busy,
+          placeholder: '补充取舍/约束；会随方案写进台账，供开发与评审会话读取',
+          onChange: (event) => onNoteChange?.(event.target.value),
+          style: { ...styles.input, minHeight: 44, marginTop: 4, resize: 'vertical', fontSize: T.font.xs, lineHeight: 1.5 },
+        }),
+      )
+      : null,
+  )
+}
+
+/**
  * 计划卡片：工作站自评结论（规模/人天/置信度）+ 依据 + 步骤 + 风险 + 验收。
  * 工程量只读展示，没有任何输入框 —— 用户不填规模与人天。
  */
-export function PlanCard({ plan, live, busy, syncBeforeStart = true, onSyncBeforeStartChange, onStartPlan, onAdjustScope, selectedFiles = [], scopeList = [] }) {
+export function PlanCard({ plan, live, busy, syncBeforeStart = true, onSyncBeforeStartChange, onStartPlan, onAdjustScope, selectedFiles = [], scopeList = [], design = null, designPolicy: designPolicyInfo = null, designError = '', designWarning = '', designBusy = false, designNote = '', onDesignNoteChange = null, onGenerateDesign = null, onChangeIntent = null }) {
   const estimate = plan?.estimate ?? {}
   const steps = Array.isArray(plan?.steps) ? plan.steps : []
   const acceptance = Array.isArray(plan?.acceptance) ? plan.acceptance : []
@@ -1052,6 +1233,35 @@ export function PlanCard({ plan, live, busy, syncBeforeStart = true, onSyncBefor
       h(Stat, { label: '置信度', value: confidenceText(estimate.confidence) }),
     ),
     plan?.summary ? h('div', { style: { ...styles.smallMuted, marginTop: 4 } }, String(plan.summary)) : null,
+
+    plan?.intent
+      ? h('div', { style: { ...styles.row, marginTop: 6, flexWrap: 'wrap' } },
+        h('span', { style: { ...styles.smallMuted, fontSize: T.font.xs } }, `工作类型：${INTENT_LABEL[plan.intent] ?? plan.intent}`),
+        plan.intent === 'analysis' ? h(Pill, { tone: 'accent' }, '只读，不建 worktree/不提交') : null,
+        plan.intent !== 'analysis' && onChangeIntent
+          ? h(Button, {
+            style: { height: 22, padding: '0 8px', fontSize: T.font.xs },
+            onClick: () => onChangeIntent('analysis'),
+            children: '改为只读分析',
+          })
+          : null,
+      )
+      : null,
+
+    // 方向优先于步骤：方案卡与计划卡合并，用户只确认一次。
+    (design || (designPolicyInfo && designPolicyInfo.mode !== 'skipped'))
+      ? h(DesignBlock, {
+        design,
+        policy: designPolicyInfo,
+        live,
+        busy: Boolean(busy || designBusy),
+        error: designError,
+        warning: designWarning,
+        note: designNote,
+        onNoteChange: onDesignNoteChange,
+        onGenerate: onGenerateDesign,
+      })
+      : null,
 
     basis.length
       ? h('div', { style: { marginTop: 6 } },
@@ -1136,6 +1346,7 @@ function makeDeps(ctx) {
     }),
     attach: (payload) => api(API.attach, { method: 'POST', body: JSON.stringify(payload) }),
     plan: (payload) => api(API.plan, { method: 'POST', body: JSON.stringify(payload) }),
+    design: (payload) => api(API.design, { method: 'POST', body: JSON.stringify(payload) }),
     bootstrap: () => api(API.wizard, { method: 'POST', body: JSON.stringify({ action: 'bootstrap' }) }),
     create: (payload) => api(API.wizard, { method: 'POST', body: JSON.stringify({ action: 'create', ...payload }) }),
     start: (id) => api(API.start, { method: 'POST', body: JSON.stringify({ id }) }),
@@ -1214,6 +1425,10 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
   const [phase, setPhase] = useState(PHASE.idle)
   const [pending, setPending] = useState(null)
   const [pendingPlan, setPendingPlan] = useState(null)
+  // 实施方案：生成中/失败/确认备注；design 本身在 pendingPlan.design 里（随对话持久化）
+  const [designBusy, setDesignBusy] = useState(false)
+  const [designError, setDesignError] = useState('')
+  const [designNote, setDesignNote] = useState('')
   const [answers, setAnswers] = useState({})
   // 多轮需求澄清：历史、当前规格、轮次（description 粗，靠几轮问答问准）
   const [clarify, setClarify] = useState(null)
@@ -1235,6 +1450,8 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
   const [capabilities, setCapabilities] = useState(null)
   // 当前项目的 AI 引擎：用于进度文案，避免所有阶段都写「dsh」
   const [devEngine, setDevEngine] = useState(STANDALONE_CLIENT ? 'claude' : 'dsh')
+  // 新建流程的工作类型：auto = 按描述/澄清识别；显式选择（尤其 analysis）要贯穿计划与建流程
+  const [intentChoice, setIntentChoice] = useState('auto')
   const [automation, setAutomation] = useState(null)
   const [engineSaving, setEngineSaving] = useState(false)
   const [engineError, setEngineError] = useState('')
@@ -1263,7 +1480,7 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
   const inputRef = useRef(null)
 
   // 澄清也是前台操作：没问完之前不能再点「继续，生成计划」，否则会绕过澄清直接出计划
-  const busy = clarifyBusy || phase === PHASE.analyzing || phase === PHASE.planning || phase === PHASE.creating
+  const busy = clarifyBusy || designBusy || phase === PHASE.analyzing || phase === PHASE.planning || phase === PHASE.creating
   const setupRequired = Boolean(state && (state.needsSetup || !state.repo))
   const locked = busy || phase === PHASE.confirm || phase === PHASE.plan || setupRequired || loadingState || Boolean(stateError)
 
@@ -1368,6 +1585,20 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     }
   }
 
+  /** 切换工作类型：已生成的计划是按旧类型算的，必须退回确认阶段重算。 */
+  function changeIntentChoice(next) {
+    if (!next || next === intentChoice) return
+    setIntentChoice(next)
+    if (phase === PHASE.plan && pendingPlan) {
+      setPhase(PHASE.confirm)
+      setPendingPlan(null)
+      setDesignError('')
+      setMessages((current) => current.map((item) => (item.id === pendingPlan.id ? { ...item, resolved: true } : item)))
+      const label = next === 'auto' ? '自动识别' : (INTENT_LABEL[next] ?? next)
+      push(stationMessage(`已切换工作类型为「${label}」：请重新生成计划，确认步骤与验收是否匹配。`, { tone: 'warn' }))
+    }
+  }
+
   function applyConversation(conversation) {
     const restored = Array.isArray(conversation?.messages) ? conversation.messages : []
     // 每次恢复都让续跑逻辑重新判断这段对话；进度先清掉，job 存在时下面的 effect 会重新建计时
@@ -1406,6 +1637,9 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     setAttachError('')
     setPending(conversation?.pending ?? null)
     setPendingPlan(conversation?.pendingPlan ?? null)
+    setDesignNote(String(conversation?.pendingPlan?.approvalNote ?? ''))
+    setDesignError(String(conversation?.pendingPlan?.designError ?? ''))
+    setDesignBusy(false)
     // 关键：切页/刷新回来时任务本身还在跑（或需要续跑），必须把 job 一起恢复，
     // 否则界面没有任何进度，用户会以为已经中断了。
     setJob(conversation?.job ?? null)
@@ -1489,13 +1723,8 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
   useEffect(() => {
     if (!job || progress) return
     const startedAt = Number(job.at) || Date.now()
-    const kindLabel = job.kind === 'clarify'
-      ? `需求澄清（第 ${Number(job.round) || 1} 轮）`
-      : job.kind === 'plan'
-        ? '生成开发计划'
-        : '分析仓库'
     setProgress({
-      label: `${kindLabel}：正在等待工作站返回…`,
+      label: jobProgressLabel(job),
       startedAt,
       seconds: Math.max(0, Math.round((Date.now() - startedAt) / 1000)),
     })
@@ -1567,9 +1796,8 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     if (job.kind !== 'plan' && isConversationRunning(state.repo.path, scope, activeChatIdRef.current, resumeKind)) {
       // 旧组件可能已卸载，但它收尾时会把结果写回 chat store；这里轮询等它落盘后再载入，
       // 否则切走再回来会一直停在旧消息上，看起来"agent 不响应"。
-      const kindLabel = job.kind === 'clarify' ? `需求澄清（第 ${Number(job.round) || 1} 轮）` : '分析仓库'
       setProgress({
-        label: `${kindLabel}：上一轮请求还在收尾，完成后会自动继续…`,
+        label: jobProgressLabel(job),
         startedAt: Number(job.at) || Date.now(),
         seconds: 0,
       })
@@ -1591,7 +1819,7 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
           clearConversationJob(repoPath, activeChatIdRef.current, scope)
           setJob(null)
           setProgress(null)
-          push(stationMessage('上一轮请求超过 2 分钟没有收尾，已停止等待；如果结果没出来，请重新发一句。', { tone: 'warn' }))
+          push(stationMessage('这次分析超过 2 分钟还没有结果，已停止等待；如果结果没有出现，请重新发一句。', { tone: 'warn' }))
         } else {
           setJob(origin.job ?? null)
           setProgress(null)
@@ -1834,14 +2062,15 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
    * 计划结果晚到、用户已经切走：把计划与已确认的卡片写回原对话。
    * 不这样做的话，切页签回来会停留在 confirm 阶段，但计划已经生成过，看起来“按钮点不动”。
    */
-  function persistPlanToOrigin(run, { plan, files, answers, scopeList, pending }) {
+  function persistPlanToOrigin(run, { plan, files, answers, scopeList, pending, design = null, designPolicy: designPolicyInfo = null, designError = '', designWarning = '' }) {
     const repoPath = state?.repo?.path
     if (!repoPath || !run?.conversationId || !plan) return
     const origin = getConversation(repoPath, run.conversationId, scope)
     if (!origin) return
     // 澄清阶段总结出来的标题：用户改过就以用户为准（和在线路径保持一致）
     if (currentTitle()) plan.name = currentTitle()
-    const card = planMessage(plan)
+    const policy = designPolicyInfo ?? designPolicy({ plan, files, scope: scopeList ?? [], spec: clarify?.spec ?? {}, intent: plan.intent })
+    const card = planMessage(plan, { design, designPolicy: policy, designError, designWarning })
     const snapshot = { ...(answers ?? {}) }
     const messages = (origin.messages ?? []).map((item) => {
       if (item.id === pending?.messageId) return { ...item, resolved: true, confirmedFiles: files, confirmedScope: scopeList }
@@ -1851,7 +2080,7 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     messages.push(stationMessage(summarizePlan(plan)), card)
     saveChat(repoPath, run.conversationId, {
       messages,
-      pendingPlan: { id: card.id, plan },
+      pendingPlan: { id: card.id, plan, design, designPolicy: policy, designError, designWarning, approvalNote: '' },
       phase: PHASE.plan,
       selectedFiles: files,
       scopeList,
@@ -1864,11 +2093,15 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
   function resetFlow() {
     setPending(null)
     setPendingPlan(null)
+    setDesignBusy(false)
+    setDesignError('')
+    setDesignNote('')
     setAnswers({})
     setSelectedFiles([])
     setScopeList([])
     setAttachments([])
     setAttachError('')
+    setIntentChoice('auto')
     setPhase(PHASE.idle)
   }
 
@@ -2175,9 +2408,64 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     })
   }
 
+  /** 方案备注：随 pendingPlan 持久化，刷新/切页后仍在。 */
+  function updateDesignNote(value) {
+    const next = String(value ?? '')
+    setDesignNote(next)
+    setPendingPlan((current) => current ? { ...current, approvalNote: next } : current)
+  }
+
   function reDescribe() {
     resetFlow()
     inputRef.current?.focus?.()
+  }
+
+  /** 为一个已生成但还没有方案的计划补生成实施方案（可选方案/失败重试共用）。 */
+  async function generateDesignForPlan() {
+    if (!pendingPlan?.plan || !pending || designBusy || busy) return
+    const plan = pendingPlan.plan
+    const description = String(pending.description || clarify?.description || clarifyOrigin || originDescription()).trim()
+    if (!description) {
+      push(stationMessage('没有找到最初的需求描述，无法生成实施方案。', { tone: 'danger' }))
+      return
+    }
+    const scopes = scopeList.length
+      ? scopeList
+      : uniqueTokens(Array.isArray(pending.recon?.suggestedScope) ? pending.recon.suggestedScope : [])
+    const files = confirmedFiles().length
+      ? confirmedFiles()
+      : (pending.recon?.files ?? []).map((file) => String(file?.path ?? '')).filter(Boolean)
+    setDesignBusy(true)
+    setDesignError('')
+    try {
+      const body = await generateDesign(makeDeps(ctx), {
+        description,
+        plan,
+        spec: clarify?.spec ?? {},
+        recon: { tokens: pending.recon?.tokens ?? [], files },
+        scope: scopes,
+        answers,
+        intent: plan.intent,
+      })
+      const design = body.design
+      const designWarning = String(body.warning ?? '').slice(0, 600)
+      const policy = body.policy && typeof body.policy === 'object'
+        ? body.policy
+        : designPolicy({ plan, files, scope: scopes, spec: clarify?.spec ?? {}, intent: plan.intent })
+      const cardId = pendingPlan.id
+      setPendingPlan((current) => current ? { ...current, design, designPolicy: policy, designError: '', designWarning } : current)
+      setMessages((current) => current.map((item) => (item.id === cardId
+        ? { ...item, design, designPolicy: policy, designError: '', designWarning }
+        : item)))
+      push(stationMessage(`已生成实施方案：${String(design.summary ?? '').trim() || '请查看改动点与验证方式'}`, { tone: design.degraded ? 'warn' : 'ok' }))
+    } catch (err) {
+      const message = errorText(err)
+      setDesignError(message)
+      setMessages((current) => current.map((item) => (item.id === pendingPlan.id ? { ...item, designError: message } : item)))
+      push(stationMessage(`生成实施方案失败：${message}（可重试，或按规则计划继续）`, { tone: 'danger' }))
+    } finally {
+      setDesignBusy(false)
+    }
   }
 
   /** 由工作站生成计划：用户不填任何工程量，数字全部来自 Host 自评。 */
@@ -2210,7 +2498,7 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     }
     const key = runKey(repoPath, scope, conversationId, 'plan')
     if (!beginRun(key)) {
-      push(stationMessage('上一次生成计划还没结束：稍等它收尾再试，避免重复生成。', { tone: 'warn' }))
+      push(stationMessage('计划还在生成中，完成后会继续；先不用重复点击。', { tone: 'warn' }))
       return
     }
     const run = startRun(conversationId)
@@ -2227,10 +2515,35 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
         answers,
         // 澄清过的规格带进计划：摘要与目标用规范化后的说法
         spec: clarify?.spec ?? {},
+        // 用户显式选了只读分析/修复等：计划必须按这个类型算，不能再按描述猜
+        ...(intentChoice === 'auto' ? {} : { intent: intentChoice }),
       })
-      // 用户已经切走（换对话或换页签）：计划只属于发起它的那段对话，写回 store，不能只丢在已卸载组件里
+      // 方案分级：M+/核心路径/契约需要先生成并确认；S 小改动可选，避免无谓等待。
+      let policy = designPolicy({ plan, files, scope: scopes, spec: clarify?.spec ?? {}, intent: plan.intent })
+      let design = null
+      let designError = ''
+      let designWarning = ''
+      if (policy.mode === 'required') {
+        try {
+          const body = await generateDesign(makeDeps(ctx), {
+            description,
+            plan,
+            spec: clarify?.spec ?? {},
+            recon: { tokens: pending.recon?.tokens ?? [], files },
+            scope: scopes,
+            answers,
+            intent: plan.intent,
+          })
+          design = body.design ?? null
+          designWarning = String(body.warning ?? '').slice(0, 600)
+          if (body.policy && typeof body.policy === 'object') policy = body.policy
+        } catch (err) {
+          designError = errorText(err)
+        }
+      }
+      // 方案生成期间用户可能已经切走：写回原对话（含方案），不能只留在已卸载组件里。
       if (!runIsCurrent(run)) {
-        persistPlanToOrigin(run, { plan, files, answers, scopeList: scopes, pending })
+        persistPlanToOrigin(run, { plan, files, answers, scopeList: scopes, pending, design, designPolicy: policy, designError, designWarning })
         return
       }
       // 把当时的勾选与回答快照进消息：之后清空交互态，历史卡片仍显示“当时确认了什么”
@@ -2242,9 +2555,14 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
       }))
       // 澄清阶段总结出来的标题：作为流程标题带入创建（用户改过就以用户为准）
       if (currentTitle()) plan.name = currentTitle()
-      const card = planMessage(plan)
-      setPendingPlan({ id: card.id, plan })
+      const card = planMessage(plan, { design, designPolicy: policy, designError, designWarning })
+      setPendingPlan({ id: card.id, plan, design, designPolicy: policy, designError, designWarning, approvalNote: '' })
+      setDesignError(designError)
+      setDesignNote('')
       push(stationMessage(summarizePlan(plan)), card)
+      if (designError) {
+        push(stationMessage(`生成实施方案失败：${designError}（可重新生成，或按规则计划开工）`, { tone: 'danger' }))
+      }
       setPhase(PHASE.plan)
       setProgress(null)
     } catch (err) {
@@ -2266,11 +2584,53 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     // 同上：旧组件/旧计划不能在新对话里“幽灵开工”
     const activeId = repoPath ? getActiveConversationId(repoPath, scope) : null
     if (activeId && conversationId && activeId !== conversationId) return
+    const planData = pendingPlan.plan ?? {}
+    const files = confirmedFiles()
+    const designPolicyInfo = pendingPlan.designPolicy ?? designPolicy({
+      plan: planData,
+      files,
+      scope: scopeList,
+      spec: clarify?.spec ?? {},
+      intent: planData.intent,
+    })
+    const design = pendingPlan.design ?? null
+    // 必须确认方向的改动，不能在没方案时直接开工；可选方案允许跳过，但要二次确认并记录原因。
+    if (designPolicyInfo?.mode === 'required' && !design) {
+      const message = '这个改动需要先确认实施方案：请点方案卡里的「生成实施方案」并确认方向。'
+      setDesignError(message)
+      push(stationMessage(message, { tone: 'warn' }))
+      return
+    }
+    if (designPolicyInfo?.mode === 'optional' && !design) {
+      const skip = await askConfirm({
+        title: '跳过方案确认',
+        message: '这次改动较小，可以不生成实施方案直接开工。跳过会记录原因，评审仍按目标、验收与 scope 检查。确认跳过？',
+        confirmLabel: '直接开工',
+      })
+      if (!skip) return
+    }
+    const now = new Date().toISOString()
+    const designPayload = design
+      ? {
+          ...design,
+          status: 'approved',
+          approvedAt: now,
+          approvedBy: 'local-user',
+          approvalNote: String(designNote ?? '').trim(),
+        }
+      : {
+          status: 'skipped',
+          required: false,
+          mode: designPolicyInfo?.mode ?? 'optional',
+          skipped: {
+            reason: designPolicyInfo?.reason || '用户选择直接开工',
+            at: now,
+            by: 'local-user',
+          },
+        }
     const key = runKey(repoPath, scope, conversationId, 'create')
     if (!beginRun(key)) return
     const run = startRun(conversationId)
-    const planData = pendingPlan.plan ?? {}
-    const files = confirmedFiles()
     setPhase(PHASE.creating)
     try {
       const result = await confirmAndStart(makeDeps(ctx), {
@@ -2293,7 +2653,11 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
         // 需求规范化：把澄清 agent 得出的规格交给 Host 落库（目标/根因/验收），
         // 而不是让 Host 拿客户原话兜底。
         spec: clarify?.spec ?? {},
+        // 计划已经确定的工作类型：建流程沿用，避免“分析计划”被描述里的 bug 词改回修复流程
+        intent: planData.intent,
         questions: Array.isArray(pending.recon?.questions) ? pending.recon.questions : [],
+        // 已确认实施方案：必选流程用 approved；小改动跳过时也显式记录原因。
+        design: designPayload,
         syncBeforeStart,
       })
       // 用户已经切到别的对话：流程照样会建好（Host 侧），但消息不能写进当前这段对话
@@ -2368,13 +2732,13 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
     : phase === PHASE.analyzing
       ? '工作站正在分析仓库（通常 30~90 秒，会读取实际代码）…'
       : phase === PHASE.planning
-      ? '工作站正在出计划：步骤、验收、风险与工程量自评…'
+      ? '工作站正在出计划与实施方案：快照现状、改动点、验证方式与工程量自评…'
       : phase === PHASE.creating
           ? '正在建立开发流程并开启开发会话…'
           : phase === PHASE.confirm
-            ? '先确认文件/范围与追问，再让工作站生成计划。'
+            ? '先确认文件/范围与追问，再让工作站生成计划与实施方案。'
             : phase === PHASE.plan
-              ? '计划已生成：确认后按计划开工，或点「再调整范围」改完重算。'
+              ? '计划已生成：确认实施方案后开工，或点「再调整范围」改完重算。'
               : 'Enter 发送 · Shift+Enter 换行'
   const sendLabel = clarifyBusy
     ? '澄清中…'
@@ -2444,6 +2808,12 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
             onAdjustScope: adjustScope,
             syncBeforeStart,
             onSyncBeforeStartChange: setSyncBeforeStart,
+            designBusy,
+            designNote,
+            designError: msg.designError || designError,
+            onDesignNoteChange: updateDesignNote,
+            onGenerateDesign: generateDesignForPlan,
+            onChangeIntent: changeIntentChoice,
             clarifyBusy,
             onPreviewAttachment: setPreviewAttachment,
             // 流程标题是受控输入：漏传这两个 prop 会让输入框永远回到空值（打字被“冲掉”）
@@ -2599,6 +2969,18 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
           engineSaving ? h(Spinner, { size: 12, tone: 'accent', title: '正在保存开发引擎' }) : null,
           engineError ? h('span', { style: styles.smallDanger }, engineError) : null,
           h('span', { style: styles.smallMuted, fontSize: T.font.xs }, '用于本项目的分析、澄清、评审与开发会话'),
+          scope === 'new'
+            ? h('span', { style: { ...styles.smallMuted, fontSize: T.font.xs, marginLeft: 8 } }, '工作类型')
+            : null,
+          scope === 'new'
+            ? h('select', {
+              style: { ...styles.input, width: 132, height: 28, padding: '0 8px', fontSize: T.font.xs },
+              value: intentChoice,
+              disabled: busy,
+              title: '分析 = 只读结论，不建 worktree、不评审、不提交；自动识别会按描述/澄清结果判断',
+              onChange: (event) => changeIntentChoice(event.target.value),
+            }, INTENT_CHOICE_OPTIONS.map((option) => h('option', { key: option.id, value: option.id }, option.label)))
+            : null,
         ),
         // 输入框在 confirm/plan 阶段按设计是锁住的；把唯一能推进的按钮放到输入区上方，
         // 避免切走再回来后只看到“灰输入框”，误以为 agent 不响应。
@@ -2608,9 +2990,19 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
             h(Button, { disabled: busy, onClick: reDescribe, children: '重新描述' }),
           )
           : phase === PHASE.plan && pendingPlan
-            ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 } },
-              h(Button, { primary: true, disabled: busy, onClick: startPlanned, children: '确认开工' }),
+            ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6, alignItems: 'center' } },
+              h(Button, {
+                primary: true,
+                disabled: busy || (pendingPlan.designPolicy?.mode === 'required' && !pendingPlan.design),
+                onClick: startPlanned,
+                children: pendingPlan.design ? '确认方案并开工' : '确认开工',
+              }),
               h(Button, { disabled: busy, onClick: adjustScope, children: '再调整范围' }),
+              pendingPlan.designPolicy?.mode === 'required' && !pendingPlan.design
+                ? h('span', { style: styles.smallMuted }, '先点方案卡里的「生成实施方案」')
+                : pendingPlan.designPolicy?.mode === 'optional' && !pendingPlan.design
+                  ? h('span', { style: styles.smallMuted }, '可直接开工（会记录跳过方案）')
+                  : null,
             )
             : null,
         // 附件区：粘贴/拖入/选择文件后显示 chip；不支持图片时明确提示，不静默丢
@@ -2660,7 +3052,7 @@ export function DevHubChat({ ctx, onFlowsChanged, onRequireSetup, onFlowStarted,
             : phase === PHASE.confirm
             ? '请先确认上面的文件/范围与追问，再点「继续，生成计划」'
             : phase === PHASE.plan
-              ? '计划已生成：请确认开工，或点「再调整范围」'
+              ? '计划已生成：请确认实施方案并开工，或点「再调整范围」'
               : phase === PHASE.planning
                 ? '正在生成计划…'
                 : '说一句你要做什么（Enter 发送，Shift+Enter 换行）',

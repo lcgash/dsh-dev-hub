@@ -862,3 +862,145 @@ test('IDE 打开路由：只接受当前流程 id，未知流程明确报错', a
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('实施方案：agent 不可用时返回规则兜底，建流程冻结 design 与 provenance', async () => {
+  const repo = await tempRepo()
+  const { ctx, routes } = fakeContext(repo)
+  try {
+    apply(ctx)
+    await call(routes, API.setup, { method: 'POST', body: { repoPath: repo, name: '张三' } })
+    await call(routes, API.wizard, { method: 'POST', body: { action: 'bootstrap' } })
+
+    const plan = {
+      summary: '给 webhook 加重试',
+      steps: ['读 WebhookService', '加重试策略', '补测试'],
+      acceptance: ['最多重试 3 次', '本机自测通过'],
+      estimate: { size: 'M', days: 2, confidence: 'medium' },
+      modules: ['source'],
+      files: ['src/main/java/com/x/source/WebhookService.java'],
+      intent: 'feature',
+    }
+    const designResponse = await call(routes, API.design, {
+      method: 'POST',
+      body: {
+        description: '给 webhook 加重试',
+        spec: { problem: '失败后通知丢失', acceptance: ['最多重试 3 次'] },
+        recon: { files: [{ path: 'src/main/java/com/x/source/WebhookService.java', why: '命中 retry' }] },
+        scope: ['src/main/java/com/x/source'],
+        plan,
+      },
+    })
+    assert.equal(designResponse.status, 200, JSON.stringify(designResponse.body))
+    assert.equal(designResponse.body.degraded, true, '没有 agents 服务时必须走规则兜底')
+    assert.equal(designResponse.body.policy.mode, 'required')
+    assert.equal(designResponse.body.design.required, true)
+    assert.match(designResponse.body.warning, /agent|子代理|不支持/i)
+    assert.ok(designResponse.body.design.changes.some((change) => change.path.endsWith('WebhookService.java')))
+
+    const approvedDesign = {
+      ...designResponse.body.design,
+      status: 'approved',
+      approvedAt: '2026-11-30T00:00:00.000Z',
+      approvedBy: 'local-user',
+      approvalNote: '先只做同企业重试',
+    }
+    const created = await call(routes, API.wizard, {
+      method: 'POST',
+      body: {
+        action: 'create',
+        entry: 'chat',
+        description: '给 webhook 加重试',
+        id: 'design-flow',
+        scope: ['src/main/java/com/x/source'],
+        plan,
+        design: approvedDesign,
+      },
+    })
+    assert.equal(created.status, 200, JSON.stringify(created.body))
+    const read = await call(routes, API.item, { queryParams: { id: 'design-flow' } })
+    assert.equal(read.status, 200)
+    assert.equal(read.body.item.workflow.design.status, 'approved')
+    assert.equal(read.body.item.workflow.design.required, true)
+    assert.equal(read.body.item.workflow.design.approvalNote, '先只做同企业重试')
+    assert.ok(read.body.item.provenance.design.hash, 'provenance 要记录方案指纹')
+    assert.ok(read.body.item.provenance.design.promptVersion)
+
+    // 方案变更：revision+1，写历史；即使还没开始评审也不报错
+    const revised = await call(routes, API.designChange, {
+      method: 'POST',
+      body: { id: 'design-flow', reason: '补充兼容旧字段', note: '先加可空列' },
+    })
+    assert.equal(revised.status, 200, JSON.stringify(revised.body))
+    assert.equal(revised.body.item.workflow.design.revision, 2)
+    assert.equal(revised.body.item.workflow.design.approvedBy, 'local-user')
+    assert.ok(revised.body.item.workflow.design.revisions.some((entry) => /兼容旧字段/.test(entry.reason)))
+    assert.ok(revised.body.item.history.some((entry) => entry.type === 'design' && /登记方案变更/.test(entry.message)))
+
+    // required 但没确认：服务端不能建流程
+    const denied = await call(routes, API.wizard, {
+      method: 'POST',
+      body: {
+        action: 'create',
+        entry: 'chat',
+        description: '给 webhook 加重试（未确认）',
+        id: 'design-unconfirmed',
+        scope: ['src/main/java/com/x/source'],
+        plan,
+        design: { ...approvedDesign, status: 'pending' },
+      },
+    })
+    assert.equal(denied.status, 400)
+    assert.match(denied.body.error, /实施方案还没有确认/)
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('实施方案生成：外部 CLI 收窄工具集、给足超时，失败原因回传界面', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const index = await readFile(new URL('../src/index.mjs', import.meta.url), 'utf8')
+  const chat = await readFile(new URL('../src/client/chat.mjs', import.meta.url), 'utf8')
+  // 方案 agent 不允许派生 Agent 子代理，否则 3 分钟预算会被调研吃掉（真实事故）
+  assert.match(index, /tools: 'Read,Grep,Glob'/)
+  assert.match(index, /DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS/)
+  assert.match(index, /方案生成超时（约 \$\{timeoutSeconds\} 秒），已先用规则兜底/)
+  // 规则兜底要带真实原因，不能只显示一句泛泛的“生成失败”
+  assert.match(chat, /designWarning/)
+  assert.match(chat, /原因：\$\{warning\}/)
+})
+
+test('流程产出：.dev-hub 内的分析报告单独列出，不混进代码变更，可按名预览', async () => {
+  const repo = await tempRepo()
+  const { ctx, routes } = fakeContext(repo)
+  try {
+    apply(ctx)
+    await call(routes, API.setup, { method: 'POST', body: { repoPath: repo, name: '张三' } })
+    await call(routes, API.wizard, { method: 'POST', body: { action: 'bootstrap' } })
+    const created = await call(routes, API.wizard, {
+      method: 'POST',
+      body: { action: 'create', entry: 'chat', description: '分析超时根因', id: 'artifact-flow', scope: ['src'] },
+    })
+    assert.equal(created.status, 200, JSON.stringify(created.body))
+    const dir = join(repo, '.dev-hub', 'context', 'artifact-flow')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, '60-REPORT.md'), '# 分析结论\n\nGC 不是唯一因素。\n', 'utf8')
+
+    const files = await call(routes, API.files, { queryParams: { itemId: 'artifact-flow' } })
+    assert.equal(files.status, 200, JSON.stringify(files.body))
+    assert.ok(Array.isArray(files.body.artifacts))
+    const report = files.body.artifacts.find((entry) => entry.label === '60-REPORT.md')
+    assert.ok(report, '60-REPORT.md 必须出现在流程产出里')
+    assert.equal(report.report, true)
+    assert.match(report.name, /\.dev-hub\/context\/artifact-flow\/60-REPORT\.md/)
+    assert.equal(files.body.files.length, 0, '台账产出不能混进代码变更文件')
+
+    const preview = await call(routes, API.artifact, { queryParams: { id: 'artifact-flow', name: report.name } })
+    assert.equal(preview.status, 200, JSON.stringify(preview.body))
+    assert.match(preview.body.artifact.content, /GC 不是唯一因素/)
+    assert.equal(preview.body.artifact.name, report.name)
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
+  }
+})

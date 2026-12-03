@@ -84,6 +84,14 @@ export function buildTechDocMarkdown(item, { repoName = '', generatedAt = new Da
   const scope = item?.scope ?? []
   const reconFiles = (item?.recon?.files ?? []).filter(Boolean)
   const changePoints = (item?.changePoints ?? []).map((point) => point?.summary).filter(Boolean)
+  // 已确认实施方案：技术文档只是它的渲染视图；没有 design 的旧流程继续走原模板。
+  const design = workflow.design && typeof workflow.design === 'object' ? workflow.design : null
+  const designActive = Boolean(design && design.status !== 'skipped')
+  const designChanges = designActive ? (design.changes ?? []).slice(0, 30) : []
+  const designContracts = designActive ? (design.contracts ?? []).slice(0, 12) : []
+  const designVerification = designActive ? (design.verification ?? []).slice(0, 20) : []
+  const designAssumptions = designActive ? (design.assumptions ?? []).slice(0, 12) : []
+  const designQuestions = designActive ? (design.openQuestions ?? []).slice(0, 12) : []
   const lines = [
     `# ${item?.title || item?.id || '未命名流程'}`,
     '',
@@ -111,6 +119,25 @@ export function buildTechDocMarkdown(item, { repoName = '', generatedAt = new Da
     '',
     '## 3. 方案设计',
     '',
+    ...(designActive && design.summary ? [`- 推荐方案：${String(design.summary).slice(0, 2000)}`] : []),
+    ...(designActive && design.current ? [`- 现状与根因：${String(design.current).slice(0, 3000)}`] : []),
+    ...(designChanges.length
+      ? [
+          '',
+          '改动点：',
+          ...designChanges.map((change) => {
+            const symbol = change.symbol ? `（${change.symbol}）` : ''
+            return `- \`${change.path}\`${symbol}：${change.action}${change.why ? ` —— ${String(change.why).slice(0, 500)}` : ''}`
+          }),
+        ]
+      : []),
+    ...(designActive && (design.options ?? []).length
+      ? [
+          '',
+          '备选方案（不直接执行）：',
+          ...(design.options ?? []).slice(0, 3).map((option) => `- ${option.title}${option.summary ? `：${String(option.summary).slice(0, 500)}` : ''}${option.whyNot ? `（不选：${String(option.whyNot).slice(0, 500)}）` : ''}`),
+        ]
+      : []),
     `- 计划摘要：${plan.summary || '（未填写）'}`,
     ...(plan.steps?.length ? ['', '实施步骤：', ...plan.steps.map((step) => `- [ ] ${step}`)] : []),
     ...(changePoints.length ? ['', '已识别变更点：', ...changePoints.map((point) => `- ${point}`)] : []),
@@ -122,19 +149,37 @@ export function buildTechDocMarkdown(item, { repoName = '', generatedAt = new Da
     ...(reconFiles.length ? ['### 探测到的相关文件', '', fileLines(reconFiles, { why: true }), ''] : []),
     '## 4. 接口 / 数据 / 兼容与回滚',
     '',
-    ...(scope.some((entry) => /controller|api|db|migration|\.sql$|i18n|messages/i.test(entry))
-      ? ['- 命中了接口/库表/文案相关范围：需要同步契约、迁移与三语 key。']
-      : ['- 未命中接口/库表/文案范围（以实际改动为准）。']),
-    '- 兼容与迁移：待补充（如有存量数据/对外契约变更，请在这里写清迁移与回滚）。',
-    '- 回滚方式：待补充。',
+    ...(designContracts.length
+      ? [
+          '契约/数据变更：',
+          ...designContracts.map((contract) => `- [${contract.kind}] ${String(contract.detail).slice(0, 800)}${contract.migration ? `；迁移：${String(contract.migration).slice(0, 600)}` : ''}`),
+        ]
+      : (scope.some((entry) => /controller|api|db|migration|\.sql$|i18n|messages/i.test(entry))
+        ? ['- 命中了接口/库表/文案相关范围：需要同步契约、迁移与三语 key。']
+        : ['- 未命中接口/库表/文案范围（以实际改动为准）。'])),
+    ...(designActive && design.compatibility
+      ? [`- 兼容与迁移：${String(design.compatibility).slice(0, 1500)}`]
+      : ['- 兼容与迁移：待补充（如有存量数据/对外契约变更，请在这里写清迁移与回滚）。']),
+    ...(designActive && design.rollback
+      ? [`- 回滚方式：${String(design.rollback).slice(0, 1500)}`]
+      : ['- 回滚方式：待补充。']),
     '',
     '## 5. 风险与未决问题',
     '',
     ...(item?.risks?.length ? item.risks.map((risk) => `- ${risk}`) : ['- 暂无已登记风险']),
+    ...(designAssumptions.length ? ['', '方案假设：', ...designAssumptions.map((entry) => `- ${String(entry).slice(0, 600)}`)] : []),
+    ...(designQuestions.length ? ['', '方案未决问题：', ...designQuestions.map((entry) => `- ${String(entry).slice(0, 600)}`)] : []),
     ...(workflow.missing?.length ? ['', '未确认：', ...workflow.missing.map((entry) => `- ${entry}`)] : []),
     '',
     '## 6. 验收与测试',
     '',
+    ...(designVerification.length
+      ? [
+          '方案验证方式：',
+          ...designVerification.map((entry) => `- ${entry.acceptance ? `[${String(entry.acceptance).slice(0, 400)}] ` : ''}${String(entry.how).slice(0, 800)}${entry.testPath ? `（${entry.testPath}）` : ''}`),
+          '',
+        ]
+      : []),
     ...(item?.acceptance?.length ? item.acceptance.map((entry) => `- ${entry}`) : ['- （未填写验收标准）']),
     '',
     `- 工程量（工作站自评）：${estimate.size || '?'} / ${estimate.days ?? '?'} 人日 / 置信度 ${estimate.confidence || '?'}`,

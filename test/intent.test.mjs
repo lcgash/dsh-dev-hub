@@ -91,3 +91,13 @@ test('显式 refactor 生成行为不变的重构计划，使用重构模板', (
   assert.match(plan.steps[1], /保护网|测试/)
   assert.ok(plan.checks.some((check) => check.id === 'tests'))
 })
+
+
+test('诊断型描述：没有修复动作的“定位/分析原因”判为只读分析', () => {
+  assert.equal(detectIntent('分析这个项目有没有可能出现 gc 的问题，现在发现触发任务的接口会偶发 5s 超时，所以怀疑是不是 gc 问题'), 'analysis')
+  assert.equal(detectIntent('定位触发接口偶发超时根因，确认或排除 GC 因素'), 'analysis')
+  assert.equal(detectIntent('排查一下上传超时的原因'), 'analysis')
+  // 有修复动作 / 强 bug 信号时仍按 bug，不能借“分析”绕过修复
+  assert.equal(detectIntent('排查并修复上传超时'), 'bug')
+  assert.equal(detectIntent('分析一下这个 bug 为什么 500 报错'), 'bug')
+})

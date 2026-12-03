@@ -226,9 +226,64 @@ function workspaceLines(workspace) {
   return lines.join('\n')
 }
 
+/** 已确认实施方案：开发会话开工前必须读的方向基线。 */
+function designContextLines(design) {
+  if (!design || typeof design !== 'object') return []
+  if (design.status === 'skipped') {
+    return [
+      '【已确认实施方案】',
+      `- 本次跳过方案确认：${String(design.skipped?.reason ?? '未记录原因').slice(0, 400)}`,
+      '- 实现仍以目标、验收标准与 scope 为准；方向有歧义时先问，不要自行扩展。',
+      '',
+    ]
+  }
+  const changes = (design.changes ?? []).slice(0, 15)
+  const contracts = (design.contracts ?? []).slice(0, 8)
+  const verification = (design.verification ?? []).slice(0, 10)
+  return [
+    '【已确认实施方案】（实现以此为准；偏离要在变更点/报告里说明）',
+    `- 状态：${design.status === 'approved' ? '已确认' : '待确认'}（v${design.revision ?? 1}${design.approvedAt ? `，${design.approvedAt}` : ''}）${design.degraded ? ' · 规则兜底（未经模型复核）' : ''}`,
+    ...(design.summary ? [`- 推荐方案：${String(design.summary).slice(0, 2000)}`] : []),
+    ...(design.current ? [`- 现状与根因：${String(design.current).slice(0, 3000)}`] : []),
+    ...(changes.length
+      ? [
+          '- 改动点：',
+          ...changes.map((change) => {
+            const symbol = change.symbol ? `（${change.symbol}）` : ''
+            return `  - ${change.path}${symbol}：${change.action ?? 'modify'}${change.why ? ` —— ${String(change.why).slice(0, 400)}` : ''}`
+          }),
+        ]
+      : []),
+    ...(contracts.length
+      ? [
+          '- 契约/数据变更：',
+          ...contracts.map((contract) => `  - [${contract.kind}] ${String(contract.detail).slice(0, 800)}${contract.migration ? `；迁移：${String(contract.migration).slice(0, 600)}` : ''}`),
+        ]
+      : []),
+    ...(design.compatibility ? [`- 兼容：${String(design.compatibility).slice(0, 1500)}`] : []),
+    ...(design.rollback ? [`- 回滚：${String(design.rollback).slice(0, 1500)}`] : []),
+    ...(verification.length
+      ? [
+          '- 验证方式：',
+          ...verification.map((entry) => `  - ${entry.acceptance ? `[${String(entry.acceptance).slice(0, 400)}] ` : ''}${String(entry.how).slice(0, 800)}${entry.testPath ? `（${entry.testPath}）` : ''}`),
+        ]
+      : []),
+    ...((design.assumptions ?? []).length
+      ? [`- 假设：${(design.assumptions ?? []).slice(0, 8).map((entry) => String(entry).slice(0, 400)).join('；')}`]
+      : []),
+    ...((design.openQuestions ?? []).length
+      ? [`- 未决：${(design.openQuestions ?? []).slice(0, 8).map((entry) => String(entry).slice(0, 400)).join('；')}`]
+      : []),
+    ...((design.nonGoals ?? []).length
+      ? [`- 明确不做：${(design.nonGoals ?? []).slice(0, 8).map((entry) => String(entry).slice(0, 400)).join('；')}`]
+      : []),
+    '',
+  ]
+}
+
 const CONTEXT_FILE_GROUPS = [
   { name: '10-CONTRACT.md', title: '硬约束与阶段边界', headings: ['阶段边界', '独立评审', '测试/门禁（工作站执行，开发会话不要运行）'] },
-  { name: '20-TASK.md', title: '本次任务', headings: ['目标', '客户原始需求', '非目标', '验收标准', '技术方案', '工作流', '任务进度'] },
+  { name: '20-TASK.md', title: '本次任务', headings: ['目标', '客户原始需求', '非目标', '验收标准', '已确认实施方案', '技术方案', '工作流', '任务进度'] },
   { name: '30-SCOPE.md', title: '范围与证据', headings: ['关键文件', '用户提供的文件/图片', '目标文件与摘录', '验收检查', '参考实现'] },
   { name: '40-FACTS.md', title: '仓库与本机事实', headings: ['仓库事实', '多库项目', '本机环境'] },
   { name: '50-RULES.md', title: '项目规范与命令', headings: ['项目约束', '项目记忆', '可用命令', '下一步'] },
@@ -386,6 +441,7 @@ export function buildContext({ repoName, project, item, profile, env, gitInfo, c
     '【验收标准】',
     list(item.acceptance),
     '',
+    ...designContextLines(item.workflow?.design),
     ...(() => {
       const doc = techDocSummary(item)
       if (!doc.location && !doc.hasSupplement) return []
@@ -504,6 +560,16 @@ export function buildContext({ repoName, project, item, profile, env, gitInfo, c
         questions: (item.workflow?.questions ?? []).map((q) => ({ q: q.question, a: q.answer })),
         techDoc: item.workflow?.techDoc,
         plan: item.workflow?.plan,
+        ...(item.workflow?.design
+          ? {
+              design: {
+                status: item.workflow.design.status ?? null,
+                revision: item.workflow.design.revision ?? 1,
+                basisHash: item.workflow.design.basisHash ?? '',
+                required: Boolean(item.workflow.design.required),
+              },
+            }
+          : {}),
         tests: item.workflow?.tests,
       },
     },

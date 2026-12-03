@@ -1,5 +1,5 @@
 /**
- * 站内 PTY 终端：xterm.js + Host 的 script/PTY 会话。
+ * 站内 PTY 终端：xterm.js + Host 的 PTY 桥（Unix 用 Python pty.fork / Windows 用 winpty）。
  *
  * Claude Code 仍运行在真正的伪终端里（不是把日志当终端），浏览器直接读写
  * 终端输出/按键；不再调用本机 Terminal.app。
@@ -12,7 +12,7 @@ import { API } from '../shared/api.mjs'
 import { Button, T, api, errorText, styles } from './common.mjs'
 import { XTERM_CSS } from './xterm-style.mjs'
 
-export function ClaudeTerminal({ itemId, sessionId, onClose }) {
+export function ClaudeTerminal({ itemId, sessionId, onClose, onSwitchConsole }) {
   const hostRef = useRef(null)
   const termRef = useRef(null)
   const ttyRef = useRef('')
@@ -46,7 +46,11 @@ export function ClaudeTerminal({ itemId, sessionId, onClose }) {
           sequence = Math.max(sequence, Number(chunk.seq) || sequence)
         }
         aliveRef.current = Boolean(body.alive)
-        if (!body.alive) {
+        if (body.failed) {
+          setError(`站内 PTY 启动失败：${body.failure || '无法分配伪终端'}。可以改用「会话记录」查看 Claude 的实际输出。`)
+          setStatus('failed')
+          clearInterval(timer)
+        } else if (!body.alive) {
           setStatus('ended')
           clearInterval(timer)
         }
@@ -122,7 +126,7 @@ export function ClaudeTerminal({ itemId, sessionId, onClose }) {
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, minHeight: 360 } },
     h('div', { style: { ...styles.row, gap: 8 } },
-      h('span', { style: styles.sectionHint }, status === 'running' ? 'PTY 终端 · 可直接按键/授权' : status === 'ended' ? '会话已结束（只读）' : '正在创建 PTY…'),
+      h('span', { style: styles.sectionHint }, status === 'running' ? 'PTY 终端 · 可直接按键/授权' : status === 'ended' ? '会话已结束（只读）' : status === 'failed' ? 'PTY 启动失败' : '正在创建 PTY…'),
       h('div', { style: styles.spacer }),
       h(Button, { style: { height: 24, padding: '0 8px' }, onClick: () => termRef.current?.focus(), children: '聚焦' }),
     ),
@@ -143,6 +147,7 @@ export function ClaudeTerminal({ itemId, sessionId, onClose }) {
     h('div', { style: { ...styles.row, gap: 8 } },
       h('span', { style: styles.sectionHint }, '终端直接在站内运行；关闭弹窗会结束这个 PTY（Claude 后台会话仍保留）。'),
       h('div', { style: styles.spacer }),
+      onSwitchConsole ? h(Button, { onClick: onSwitchConsole, children: '改用会话记录' }) : null,
       onClose ? h(Button, { onClick: onClose, children: '关闭终端' }) : null,
     ),
   )

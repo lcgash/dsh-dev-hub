@@ -729,6 +729,7 @@ function planSection(item) {
   const done = tasks.filter((task) => task.done).length
   const pending = tasks.filter((task) => !task.done)
   const techDoc = item.workflow?.techDoc ?? {}
+  const design = item.workflow?.design && typeof item.workflow.design === 'object' ? item.workflow.design : null
   const fields = [
     { label: '规模', value: textOf(estimate.size) || '待评估' },
     { label: '人日', value: estimate.days === null || estimate.days === undefined || estimate.days === '' ? '—' : `${estimate.days} 人日` },
@@ -740,6 +741,13 @@ function planSection(item) {
         ? (TECH_DOC_PROVIDER_LABEL[techDoc.provider] ?? techDoc.provider)
         : (techDoc.decision ? (TECH_DOC_LABEL[techDoc.decision] ?? techDoc.decision) : '未选择'),
     },
+    {
+      label: '实施方案',
+      value: design
+        ? (design.status === 'skipped' ? '已跳过' : design.status === 'approved' ? `已确认 v${design.revision ?? 1}` : '待确认')
+        : '未确认',
+      tone: design && design.status === 'skipped' ? 'warn' : design && design.status === 'approved' ? 'ok' : 'neutral',
+    },
     { label: '开发会话', value: item.session?.id ? String(item.session.id) : '未绑定' },
   ]
   if (techDoc.url || techDoc.localPath) {
@@ -749,6 +757,22 @@ function planSection(item) {
     { type: 'fields', fields },
     ...(String(techDoc.supplement ?? '').trim()
       ? [{ type: 'text', title: '技术方案补充', text: String(techDoc.supplement).trim().slice(0, 4000) }]
+      : []),
+    ...(design
+      ? [{
+          type: 'text',
+          title: design.status === 'skipped' ? '方案确认（已跳过）' : '已确认实施方案',
+          text: design.status === 'skipped'
+            ? `本次跳过方案确认：${textOf(design.skipped?.reason) || '未记录原因'}`
+            : [
+                textOf(design.summary) ? `推荐方案：${textOf(design.summary)}` : '',
+                textOf(design.current) ? `现状与根因：${textOf(design.current)}` : '',
+                ...(design.changes ?? []).slice(0, 12).map((change) => `- ${textOf(change.path)}${change.symbol ? `（${textOf(change.symbol)}）` : ''}：${textOf(change.action)}`),
+                textOf(design.compatibility) ? `兼容：${textOf(design.compatibility)}` : '',
+                textOf(design.rollback) ? `回滚：${textOf(design.rollback)}` : '',
+                ...(design.verification ?? []).slice(0, 8).map((entry) => `- 验证：${textOf(entry.how)}`),
+              ].filter(Boolean).join('\n'),
+        }]
       : []),
     { type: 'text', title: '计划摘要', text: textOf(plan.summary) || '还没有计划摘要' },
     { type: 'list', title: '计划步骤', items: listOf(plan.steps).map((text) => ({ text })) },

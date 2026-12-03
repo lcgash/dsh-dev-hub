@@ -43,9 +43,9 @@ export const T = {
   warn: '#ffab00',
   warnText: '#b65c00',
   warnSoft: '#fff8e6',
-  // 信息/进行中归到品牌紫，避免又引入一套蓝色
-  info: '#6049e7',
-  infoSoft: '#f0edff',
+  // 信息/进行中归到品牌色：独立版是 macOS 蓝，DSH 插件是品牌紫，避免两套强调色
+  info: 'var(--devhub-brand, #6049e7)',
+  infoSoft: 'var(--devhub-brand-soft, #f0edff)',
   // 四级灰阶 + 表面
   text: 'var(--devhub-text, var(--dsw-alias-label-primary, #1e2a3d))',
   text2: 'var(--devhub-text-2, var(--dsw-alias-label-secondary, #4d545e))',
@@ -243,7 +243,7 @@ export const styles = {
     padding: '10px 12px',
     borderBottom: `1px solid ${T.borderSoft}`,
     cursor: 'pointer',
-    background: T.brandSoft,
+    background: `color-mix(in srgb, ${T.brand} 12%, ${T.surface})`,
   },
   cardGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: T.gap.sm, marginTop: T.gap.sm },
   flowCard: {
@@ -297,7 +297,7 @@ export const styles = {
     borderLeft: `3px solid ${T.brand}`,
     borderRadius: T.rBase,
     // 信息卡跟随主题：浅色下是淡紫，深色下是深紫；不要用亮底 + 主题浅字导致看不清
-    background: 'color-mix(in srgb, #6049e7 12%, var(--dsw-alias-bg-layer-1, #ffffff))',
+    background: T.brandSoft,
     color: T.text2,
     padding: '10px 12px',
     marginTop: T.gap.xs,

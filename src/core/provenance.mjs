@@ -12,10 +12,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** 提示词版本：改了 scan/assist 的指令就 +1，provenance 会记录，便于归因。 */
+/** 提示词版本：改了 scan/assist/design 的指令就 +1，provenance 会记录，便于归因。 */
 export const PROMPT_VERSION = {
   scan: 2,
   assist: 1,
+  design: 1,
 }
 
 /** 插件版本（与 package.json 同步；有单测保证一致）。 */

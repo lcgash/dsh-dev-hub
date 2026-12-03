@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-const { probeCode, confirmAndStart, summarizeRecon, PHASE, message } = await import('../src/client/chat-flow.mjs')
+const { probeCode, confirmAndStart, generateDesign, summarizeRecon, PHASE, message } = await import('../src/client/chat-flow.mjs')
 
 function reconFixture(overrides = {}) {
   return {
@@ -63,6 +63,14 @@ test('confirmAndStart：首次先落规范，再建流程、记 baseline、开�
     firstRun: true,
     cwd: '/repo',
     spec: { problem: 'webhook 失败后没有重试，通知丢失', goals: ['给 webhook 增加失败重试'] },
+    design: {
+      status: 'approved',
+      required: true,
+      summary: '在 WebhookService 内加有限重试',
+      changes: [{ path: 'src/main/java/com/gitee/pipeline/source/GitlabCodeProvider.java', action: 'modify' }],
+      approvedAt: '2026-11-30T00:00:00.000Z',
+      approvedBy: 'local-user',
+    },
   })
 
   assert.deepEqual(calls.map((call) => call[0]), ['bootstrap', 'create', 'start', 'launch'])
@@ -73,6 +81,8 @@ test('confirmAndStart：首次先落规范，再建流程、记 baseline、开�
   assert.equal(created.rootProblem, undefined, '不把原始描述直接当根因')
   assert.equal(created.goal, undefined, '不把原始描述直接当目标')
   assert.deepEqual(created.spec, { problem: 'webhook 失败后没有重试，通知丢失', goals: ['给 webhook 增加失败重试'] }, '澄清规格要透传给 Host')
+  assert.equal(created.design.status, 'approved', '已确认实施方案要随建流程透传给 Host')
+  assert.equal(created.design.summary, '在 WebhookService 内加有限重试')
   assert.deepEqual(calls[3][1], {
     cwd: '/repo',
     itemId: 'gitlab-webhook',
@@ -153,9 +163,11 @@ test('generatePlan：只把工作站需要的字段发出去，并校验输入',
     recon: { tokens: ['webhook'], files: [{ path: 'a.java' }] },
     scope: ['module:source'],
     answers: { tests: 'add-tests' },
+    intent: 'analysis',
   })
   assert.equal(calls.length, 1)
-  assert.deepEqual(Object.keys(calls[0]).sort(), ['answers', 'description', 'recon', 'scope'])
+  assert.deepEqual(Object.keys(calls[0]).sort(), ['answers', 'description', 'intent', 'recon', 'scope'])
+  assert.equal(calls[0].intent, 'analysis', '用户显式选分析必须透传给 /plan')
   assert.deepEqual(Object.keys(calls[0].recon).sort(), ['files', 'tokens'])
   assert.equal(result.steps.length, 2)
 
@@ -195,16 +207,45 @@ test('confirmAndStart：把计划与追问答案透传给 create（并保持旧�
     steps: ['a'],
     acceptance: ['x'],
     estimate: { size: 'M', days: 2 },
+    intent: 'analysis',
     questions: [{ id: 'tests', question: '补测试？', answer: 'add-tests' }],
   })
   assert.deepEqual(created[0].plan, { summary: 's', steps: ['a'], acceptance: ['x'], estimate: { size: 'M', days: 2 } })
   assert.equal(created[0].questions[0].id, 'tests')
   assert.equal(created[0].questions[0].answer, 'add-tests')
   assert.ok(created[0].questions[0].answeredAt)
+  assert.equal(created[0].intent, 'analysis', '计划确定的工作类型必须带进 create，不能被描述重新猜回 bug')
 
   // 旧调用不带 plan/questions -> 不塞这两个键
   created.length = 0
   await confirmAndStart(deps, { description: 'x', draft: { name: 'n', id: 'i2' }, scope: ['a'], firstRun: false })
   assert.equal('plan' in created[0], false)
   assert.equal('questions' in created[0], false)
+  assert.equal('intent' in created[0], false)
+})
+
+
+test('generateDesign：只接受有计划的输入，deps.design 返回 design + policy', async () => {
+  let seen = null
+  const deps = {
+    design: async (payload) => {
+      seen = payload
+      return { design: { summary: '按 A 方案', changes: [{ path: 'src/a.js', action: 'modify' }] }, policy: { mode: 'required', required: true } }
+    },
+  }
+  await assert.rejects(() => generateDesign(deps, { description: 'x' }), /先让工作站生成计划/)
+  const body = await generateDesign(deps, {
+    description: '给 webhook 加重试',
+    plan: { summary: '加接口', steps: ['a'], acceptance: ['x'], estimate: { size: 'M', days: 2 }, intent: 'feature' },
+    spec: { problem: '通知丢失' },
+    recon: { tokens: ['webhook'], files: [{ path: 'src/a.js' }] },
+    scope: ['src'],
+    answers: { retry: '3' },
+  })
+  assert.equal(seen.description, '给 webhook 加重试')
+  assert.equal(seen.plan.summary, '加接口')
+  assert.equal(seen.scope[0], 'src')
+  assert.equal(seen.intent, 'feature')
+  assert.equal(body.design.summary, '按 A 方案')
+  assert.equal(body.policy.mode, 'required')
 })

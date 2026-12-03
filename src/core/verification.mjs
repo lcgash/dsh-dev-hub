@@ -23,6 +23,16 @@ export function verificationBasis(item) {
     nonGoals: (Array.isArray(item?.nonGoals) ? item.nonGoals : []).map(String),
     requirementGoal: String(item?.requirement?.goal ?? '').trim(),
     requirementRootProblem: String(item?.requirement?.rootProblem ?? '').trim(),
+    // 方案变更后旧测试结论必须过期；旧流程没有 design 字段，哈希保持不变。
+    ...(workflow.design
+      ? {
+          design: {
+            status: String(workflow.design.status ?? ''),
+            revision: Number(workflow.design.revision) || 1,
+            basisHash: String(workflow.design.basisHash ?? ''),
+          },
+        }
+      : {}),
   }
 }
 

@@ -32,12 +32,8 @@ function intentOf(value) {
   return INTENT_ORDER.includes(value) ? value : 'feature'
 }
 
-/** 点一下切换到下一类：bug → feature → refactor → analysis → bug。 */
-function nextIntentOf(value) {
-  const current = intentOf(value)
-  return INTENT_ORDER[(INTENT_ORDER.indexOf(current) + 1) % INTENT_ORDER.length]
-}
 import { DesignBlock, DevHubChat } from './chat.mjs'
+import { MarkdownView } from './markdown.mjs'
 import { ClarificationWorkspace } from './clarifications.mjs'
 import { AutomationSettings } from './settings.mjs'
 import {
@@ -748,6 +744,8 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   }, [draft?.id, draft?.running, session?.running])
   // 报告随时可预览：顶栏按钮打开弹窗，保存到本机的能力在弹窗内的报告工具栏里
   const [reportPreviewOpen, setReportPreviewOpen] = useState(false)
+  // 台账内流程产出（分析报告/上下文包）预览：不参与代码提交，但要能在流程里打开
+  const [artifactPreview, setArtifactPreview] = useState(null)
   // 会话动态默认收起：它是过程证据，不应把"开发到哪一步"挤出首屏
   const [sessionLogOpen, setSessionLogOpen] = useState(false)
   const [editKey, setEditKey] = useState(null)
@@ -982,6 +980,61 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     } finally {
       setBusy(false)
     }
+  }
+
+  /**
+   * 切换流程类型。重点处理「转只读分析」：分析不进入评审/测试/提交，
+   * 必须清掉旧结论；已有提交记录的流程不允许直接转，避免掩盖已发生的交付。
+   */
+  async function changeFlowIntent(nextIntent) {
+    if (!INTENT_ORDER.includes(nextIntent) || nextIntent === intentOf(workflow.intent)) return
+    const converting = nextIntent === 'analysis' && workflow.intent !== 'analysis'
+    if (converting && String(workflow.submission?.commit ?? '').trim()) {
+      setError('这条流程已经有提交记录，不能直接转为只读分析；请新建一条分析流程，保留原提交历史。')
+      return
+    }
+    const hint = converting
+      ? '分析流程只读：会清空本轮评审/测试/提交结论，不建新的 worktree、不进入提交；已有 worktree 与历史仍保留。'
+      : nextIntent === 'bug'
+        ? 'bug 模板会要求先复现与定位根因。'
+        : nextIntent === 'refactor'
+          ? 'refactor 保持行为不变并补保护网。'
+          : 'feature 先对齐范围与验收，再改代码。'
+    if (!(await askConfirm({
+      title: '切换流程类型',
+      message: `把流程类型改成「${INTENT_LABEL[nextIntent]}」？\n\n${hint}`,
+      ...(converting ? { tone: 'danger', confirmLabel: '转为分析' } : {}),
+    }))) return
+    const now = new Date().toISOString()
+    const nextWorkflow = { ...workflow, intent: nextIntent }
+    if (converting) {
+      nextWorkflow.review = workflow.review
+        ? {
+            ...workflow.review,
+            status: 'idle',
+            reviewers: [],
+            decidedAt: null,
+            dispatchedAt: null,
+            basis: null,
+            invalidatedAt: now,
+            invalidatedReason: '转为只读分析：原评审结论不再适用',
+          }
+        : null
+      nextWorkflow.tests = { local: { status: 'not_run' }, environment: { status: 'not_run' } }
+      nextWorkflow.submission = null
+      nextWorkflow.rework = null
+      nextWorkflow.design = null
+    }
+    const nextDraft = {
+      ...draft,
+      workflow: nextWorkflow,
+      ...(converting
+        ? { provenance: { ...(draft.provenance ?? {}), design: null } }
+        : {}),
+    }
+    await commit(nextDraft, converting
+      ? '已转为只读分析：评审/测试/提交结论已清空'
+      : '已更新流程类型')
   }
 
   function beginEdit(key) {
@@ -2904,6 +2957,20 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     }
   }
 
+  /** 打开台账内的流程产出（分析报告/上下文包）：只读预览，不参与提交。 */
+  async function openArtifact(artifact) {
+    if (!artifact?.name || !draft?.id) return
+    setArtifactPreview({ ...artifact, loading: true, error: '', content: '' })
+    try {
+      const params = new URLSearchParams({ id: draft.id, name: artifact.name })
+      const body = await api(`${API.artifact}?${params.toString()}`)
+      if (!body?.artifact) throw new Error(body?.error || 'Host 没有返回产出内容')
+      setArtifactPreview({ ...body.artifact, loading: false, error: '' })
+    } catch (err) {
+      setArtifactPreview({ ...artifact, loading: false, error: errorText(err), content: '' })
+    }
+  }
+
   /**
    * 把一个 scope 外文件所在的目录纳入本流程 scope。
    * scope 是开工前确认的边界，不随 git 改动自动扩大；这里给用户一个显式纠正入口。
@@ -3042,6 +3109,9 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   /** 变更页签：左边文件清单（状态/来源/增删行），右边默认关键改动、点文件后看完整 diff。 */
   function renderChanges() {
     const files = filesInfo?.files ?? []
+    const artifacts = filesInfo?.artifacts ?? []
+    const reportArtifacts = artifacts.filter((entry) => entry.report)
+    const otherArtifacts = artifacts.filter((entry) => !entry.report)
     const visible = onlyScope ? files.filter((file) => file.inScope !== false) : files
     const totals = filesInfo?.totals ?? { files: 0, added: 0, removed: 0 }
     const diffLines = diffData?.lines ?? []
@@ -3128,7 +3198,62 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
           ? h('div', { style: styles.warnCard }, filesInfo.reason ?? '证据不完整：只显示工作区改动')
           : null,
         (filesInfo?.excludedCount ?? 0) > 0
-          ? h('div', { style: { ...styles.sectionHint } }, `已排除 ${filesInfo.excludedCount} 个工作站台账文件（.dev-hub/）`)
+          ? h('div', { style: { ...styles.sectionHint } }, `已排除 ${filesInfo.excludedCount} 个工作站台账文件（.dev-hub/）；台账内的分析报告/上下文包在下方「流程产出」单独展示`)
+          : null,
+        filesInfo && !Array.isArray(filesInfo.artifacts) && (filesInfo.excludedCount ?? 0) > 0
+          ? h('div', { style: styles.warnCard },
+            '当前 Host 还没有加载「流程产出」接口：请重启 devhub serve（DSH 插件则重启插件宿主）后再刷新，分析报告才能在这里显示。')
+          : null,
+        artifacts.length
+          ? h('div', {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              marginTop: 8,
+              padding: '10px 12px',
+              border: `1px solid ${T.borderSoft}`,
+              borderRadius: T.rBase,
+              background: T.surface2,
+            },
+          },
+            h('div', { style: { ...styles.row, flexWrap: 'wrap' } },
+              h('span', { style: styles.sectionTitle }, '流程产出'),
+              h(Tag, { tone: 'accent' }, '台账内'),
+              h('span', { style: styles.sectionHint }, '分析报告/上下文包在 .dev-hub 内，不参与代码提交'),
+              h('div', { style: styles.spacer }),
+              h(Button, { style: mini, disabled: filesLoading, onClick: () => loadFiles({ silent: true }), children: '刷新' }),
+            ),
+            reportArtifacts.map((artifact) => h('div', {
+              key: artifact.name,
+              style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, padding: '3px 0' },
+            },
+              h(Tag, { tone: 'ok' }, artifact.kind === 'report' ? '报告' : '分析报告'),
+              h('span', {
+                style: { ...styles.mono, fontSize: T.font.xs, color: T.text2, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                title: artifact.name,
+              }, artifact.name),
+              h('span', { style: { ...styles.sectionHint, flex: '0 0 auto' } }, `${(artifact.size / 1024).toFixed(1)} KB`),
+              h(Button, { style: { ...mini, height: 22 }, onClick: () => openArtifact(artifact), children: '查看' }),
+            )),
+            otherArtifacts.length
+              ? h('details', { style: { marginTop: 2 } },
+                h('summary', { style: { cursor: 'pointer', fontSize: T.font.xs, color: T.text2 } }, `上下文包 / 证据（${otherArtifacts.length}）`),
+                otherArtifacts.map((artifact) => h('div', {
+                  key: artifact.name,
+                  style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, padding: '3px 0' },
+                },
+                  h(Tag, { tone: 'neutral' }, artifact.kind === 'context' ? '上下文' : '证据'),
+                  h('span', {
+                    style: { ...styles.mono, fontSize: T.font.xs, color: T.text3, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                    title: artifact.name,
+                  }, artifact.name),
+                  h('span', { style: { ...styles.sectionHint, flex: '0 0 auto' } }, `${(artifact.size / 1024).toFixed(1)} KB`),
+                  h(Button, { style: { ...mini, height: 22 }, onClick: () => openArtifact(artifact), children: '查看' }),
+                )),
+              )
+              : null,
+          )
           : null,
         h('div', { style: { ...styles.sectionHint } },
           '统计口径：baseline 以来的提交 + 当前工作区；默认只显示 scope 内，取消勾选可看全部。scope 是开工确认时的边界，不会随改动自动扩大；scope 外文件如果属于本次需求，点「纳入 scope」即可。'),
@@ -3254,7 +3379,9 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
                   )
                 })
                 : h('div', { style: { ...styles.sectionHint, padding: 10 } },
-                  onlyScope ? 'scope 内没有改动；取消勾选可看全部' : '这个流程还没有文件改动'),
+                  onlyScope && artifacts.length
+                    ? '代码文件没有改动；分析报告/上下文产出在下方「流程产出」'
+                    : onlyScope ? 'scope 内没有改动；取消勾选可看全部' : '这个流程还没有文件改动'),
               ),
               h('div', {
                 style: { marginTop: 'auto', padding: '8px 10px', background: T.surface2, borderRadius: T.rBase, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
@@ -4541,25 +4668,23 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
               }, '独立工作区')
               : null,
             h(WorkspaceBadge, { workspace: draft.workspace, repos: draft.repos }),
-            // 流程类型：bug / feature / refactor / analysis，点一下可手动纠正（不再标"创建方式"标签）
-            h(Tag, {
-              tone: workflow.intent === 'bug' ? 'warn' : workflow.intent === 'refactor' ? 'info' : workflow.intent === 'analysis' ? 'accent' : 'neutral',
-              title: '点击切换流程类型（bug 先复现/定位；feature 先对齐范围；refactor 保持行为不变并补保护网；analysis 只读分析、不进入提交）',
-              style: { cursor: 'pointer' },
-              onClick: async () => {
-                const nextIntent = nextIntentOf(workflow.intent)
-                const hint = nextIntent === 'bug'
-                  ? 'bug 模板会要求先复现与定位根因。'
-                  : nextIntent === 'analysis'
-                    ? '分析流程只读：不建 worktree、不产生提交，只产出结论与补丁建议。'
-                    : 'feature 先对齐范围与验收，再改代码。'
-                if (!(await askConfirm({
-                  title: '切换流程类型',
-                  message: `把流程类型改成「${INTENT_LABEL[nextIntent]}」？\n\n${hint}`,
-                }))) return
-                commit({ ...draft, workflow: { ...workflow, intent: nextIntent } }, '已更新流程类型')
+            // 流程类型：直接下拉选择，避免“点三次才轮到分析”的隐式循环
+            h('select', {
+              value: intentOf(workflow.intent),
+              title: '切换流程类型（分析=只读结论，不建 worktree、不评审、不提交）',
+              style: {
+                height: 26,
+                padding: '0 6px',
+                border: `1px solid ${workflow.intent === 'bug' ? T.warn : workflow.intent === 'analysis' ? T.brandBorder : T.border}`,
+                borderRadius: T.rSm,
+                background: workflow.intent === 'bug' ? T.warnSoft : workflow.intent === 'analysis' ? T.brandSoft : T.surface,
+                color: workflow.intent === 'bug' ? T.warnText : workflow.intent === 'analysis' ? T.brand : T.text2,
+                fontSize: T.font.xs,
+                fontFamily: 'inherit',
+                cursor: 'pointer',
               },
-            }, INTENT_LABEL[intentOf(workflow.intent)]),
+              onChange: (event) => { event.preventDefault(); changeFlowIntent(event.target.value) },
+            }, INTENT_ORDER.map((id) => h('option', { key: id, value: id }, INTENT_LABEL[id]))),
             h(Tag, {
               tone: 'info',
               title: `当前 AI 引擎：${engineName}（开发/澄清/评审）`,
@@ -4685,7 +4810,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     ),
     h('div', { style: { ...styles.cardFlat, padding: '10px 12px' } },
       h('div', { style: { ...styles.row, marginBottom: 8 } },
-        h('span', { style: styles.sectionTitle }, '流程'),
+        h('span', { style: styles.sectionTitle }, '工作流'),
         h('div', { style: styles.spacer }),
         h('span', { style: styles.sectionHint }, draft.workflow?.intent === 'analysis'
           ? '分析流程只读：只读排查 → 结论；不跑环境测试、不进入提交'
@@ -4786,6 +4911,28 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
         width: 'min(1120px, 96vw)',
         onClose: () => setReportPreviewOpen(false),
       }, h(ReportView, { itemId: draft.id }))
+      : null,
+    artifactPreview
+      ? h(Modal, {
+        title: artifactPreview.report ? `分析报告 · ${artifactPreview.label}` : `流程产出 · ${artifactPreview.label}`,
+        width: 'min(1100px, 96vw)',
+        onClose: () => setArtifactPreview(null),
+      },
+        artifactPreview.loading
+          ? h('div', { style: styles.sectionHint }, '正在读取流程产出…')
+          : artifactPreview.error
+            ? h('div', { style: styles.dangerCard }, artifactPreview.error)
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: styles.sectionHint, display: 'flex', gap: 8, flexWrap: 'wrap' },
+                h('span', { style: styles.mono }, artifactPreview.name),
+                h('span', null, `${(Number(artifactPreview.size) / 1024).toFixed(1)} KB`),
+                h('span', null, '台账内产出，不参与代码提交'),
+              ),
+              /\.(md|markdown)$/i.test(String(artifactPreview.label ?? ''))
+                ? h(MarkdownView, { text: String(artifactPreview.content ?? ''), style: { maxHeight: '70vh', overflow: 'auto', paddingRight: 4 } })
+                : h('pre', { style: { ...styles.pre, maxHeight: '70vh', fontFamily: T.mono, fontSize: T.font.xs } }, String(artifactPreview.content ?? '')),
+            ),
+      )
       : null,
   )
 }
@@ -6314,7 +6461,8 @@ export function DevHubPage({ ctx }) {
       tab === 'chat'
         ? h(Button, { style: { height: 26, padding: '0 10px' }, onClick: () => setTab('flows'), children: '← 回流程' })
         : null,
-      h('div', { style: { position: 'relative' } },
+      // 独立版有完整侧栏（项目 + 工作流列表），顶栏不再需要跨项目「全部项目 · 进行中」抽屉
+      appShell ? null : h('div', { style: { position: 'relative' } },
         h(Button, {
           style: { height: 28, padding: '0 12px', borderColor: attentionCount > 0 ? T.brandBorder : undefined },
           title: `${targetCount} 个项目 · ${inProgressCount} 个进行中${attentionCount > 0 ? ` · ${attentionCount} 个需要你处理` : ''}`,
@@ -6373,12 +6521,17 @@ export function DevHubPage({ ctx }) {
         value: tab === 'chat' ? 'clarify' : tab,
         onChange: (next) => {
           if (next === tab) return
+          // 点「工作流」页签也要回到列表，而不是继续停在当前流程详情
+          if (next === 'flows') {
+            setOpenFlow(null)
+            setHomeNonce((value) => value + 1)
+          }
           setTab(next)
         },
         options: [
-          { value: 'flows', label: '流程' },
+          { value: 'clarify', label: '需求' },
+          { value: 'flows', label: '工作流' },
           { value: 'sessions', label: '会话' },
-          { value: 'clarify', label: '需求澄清' },
           { value: 'settings', label: '设置' },
         ],
       }),
@@ -6443,10 +6596,25 @@ export function DevHubPage({ ctx }) {
       tab,
       switching: Boolean(switchingTarget),
       counts: {
-        flows: (flowList?.items ?? []).length,
+        // 徽标只表示“还在进行/需要处理”的工作流；已完成的不算，避免和右上角「进行中」对不上
+        flows: (flowList?.items ?? []).filter((item) => String(item?.status ?? '') !== 'done').length,
         sessions: (flowList?.sessionStates ?? []).filter((row) => row.alive).length,
       },
-      onTab: setTab,
+      // 点「工作流」回列表（清掉当前打开的流程）；点三级条目直接打开该流程
+      onTab: (next) => {
+        if (next === 'flows') {
+          // 和小房子同一条路径：清掉当前流程并回首页列表，而不是停在详情
+          setOpenFlow(null)
+          setHomeNonce((value) => value + 1)
+        }
+        setTab(next)
+      },
+      activeFlowId: openFlow?.id ?? null,
+      onOpenFlow: (id) => {
+        if (!id) return
+        setTab('flows')
+        setOpenFlow({ id, nonce: Date.now() })
+      },
       onSelectTarget: switchSidebarTarget,
       onNewProject: () => setSidebarProjectOpen(true),
       onManageProjects: () => setProjectManagerOpen(true),

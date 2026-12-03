@@ -91,6 +91,33 @@ export function planMessage(plan, extra = {}) {
   return message('workstation', 'plan', { plan, ...extra })
 }
 
+/**
+ * 生成实施方案：规则计划之后、用户确认开工之前。
+ * deps.design(payload) -> { design, policy, degraded, warning }；Host 已做规则兜底，
+ * 这里只在接口层失败时把错误抛给界面。
+ */
+export async function generateDesign(deps, input = {}) {
+  if (typeof deps?.design !== 'function') throw new Error('当前版本缺少方案接口，请升级工作站插件后再试')
+  const description = String(input.description ?? '').trim()
+  if (!description) throw new Error('缺少需求描述，无法生成实施方案')
+  const plan = input.plan && typeof input.plan === 'object' ? input.plan : null
+  if (!plan) throw new Error('还没有计划，先让工作站生成计划')
+  const body = await deps.design({
+    description,
+    spec: input.spec && typeof input.spec === 'object' ? input.spec : {},
+    recon: {
+      tokens: Array.isArray(input.recon?.tokens) ? input.recon.tokens : [],
+      files: Array.isArray(input.recon?.files) ? input.recon.files : [],
+    },
+    scope: Array.isArray(input.scope) ? input.scope.filter(Boolean) : [],
+    plan,
+    answers: input.answers && typeof input.answers === 'object' ? input.answers : {},
+    intent: input.intent ?? plan.intent ?? 'feature',
+  })
+  if (!body?.design || typeof body.design !== 'object') throw new Error('工作站没有返回实施方案')
+  return body
+}
+
 /** 一句话概括探测结果，先给用户一个结论，再展开细节。 */
 export function summarizeRecon(recon) {
   if (!recon) return '没探测到相关内容。'
@@ -200,6 +227,8 @@ export async function generatePlan(deps, input = {}) {
     answers,
     // 澄清过的规格：计划摘要要用规范化后的目标，不能拿客户原话当摘要
     ...(spec ? { spec } : {}),
+    // 用户在聊天里显式选了工作类型（尤其是“只读分析”）时，计划不能再按描述猜回 bug
+    ...(input.intent ? { intent: String(input.intent) } : {}),
   })
   if (!plan || typeof plan !== 'object') throw new Error('工作站没有返回开发计划')
   if (!Array.isArray(plan.steps) || !plan.steps.length) {
@@ -276,6 +305,10 @@ export async function confirmAndStart(deps, plan) {
     clarifySessionId: plan.clarifySessionId ?? null,
     // 工作站自评的计划：只透传 Host 认可的字段；没计划就不带，避免把空计划写进台账
     ...(planPayload ? { plan: planPayload } : {}),
+    // 已确认实施方案：随流程一起冻结；旧调用方不传时保持旧行为
+    ...(plan.design && typeof plan.design === 'object' ? { design: plan.design } : {}),
+    // 计划已经确定了工作类型（analysis/bug/feature/refactor）：建流程必须沿用，不能重新按描述猜
+    ...(plan.intent ? { intent: String(plan.intent) } : {}),
     // 追问兜底：用户全跳过时不带该字段（Host 会按自己的默认问题兜底）
     ...(answered.length ? { questions: answered } : {}),
   })

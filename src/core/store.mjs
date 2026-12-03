@@ -7,6 +7,7 @@ import { DEFAULT_QUESTIONS, WORKFLOW_STAGES } from '../shared/workflow.mjs'
 import { isWeakTitle, normalizeRequirementRecord } from '../shared/requirement.mjs'
 import { normalizeAttachments } from '../shared/attachment.mjs'
 import { SUPPLEMENT_MAX, normalizeDocsConfig } from './techdoc.mjs'
+import { normalizeDesign } from './design.mjs'
 import { applyDerivedProgress } from './stage.mjs'
 import { normalizeReview } from './review.mjs'
 import { normalizeIntent } from './intent.mjs'
@@ -400,6 +401,8 @@ function normalizeWorkflow(raw, status, { keepLocalWorkspace = true } = {}) {
     questions: questionList(value.questions),
     techDoc: normalizeTechDoc(value.techDoc),
     plan: normalizePlan(value.plan),
+    // 实施方案：聊天入口确认后冻结；旧流程没有该字段，按 legacy 处理
+    ...(value.design && typeof value.design === 'object' ? { design: normalizeDesign(value.design) } : {}),
     tests: {
       local: normalizeTest(tests.local, { keepLocalWorkspace }),
       environment: normalizeTest(tests.environment, { keepLocalWorkspace }),
@@ -486,6 +489,19 @@ export function sanitizeItem(raw, fallbackId, { keepLocalWorkspace = true } = {}
           recon: value.provenance.recon ?? null,
           assist: value.provenance.assist ?? null,
           plan: value.provenance.plan ?? null,
+          // 实施方案指纹：证明这次代码是按哪一版已确认方案开发的
+          design: value.provenance.design && typeof value.provenance.design === 'object'
+            ? {
+                hash: String(value.provenance.design.hash ?? ''),
+                revision: Number.isFinite(Number(value.provenance.design.revision)) ? Number(value.provenance.design.revision) : 1,
+                status: String(value.provenance.design.status ?? ''),
+                required: Boolean(value.provenance.design.required),
+                approvedAt: value.provenance.design.approvedAt || null,
+                promptVersion: Number.isFinite(Number(value.provenance.design.promptVersion))
+                  ? Number(value.provenance.design.promptVersion)
+                  : null,
+              }
+            : null,
         }
       : null,
     nonGoals: Array.isArray(value.nonGoals) ? value.nonGoals.map(String).filter(Boolean) : [],

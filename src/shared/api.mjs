@@ -45,6 +45,7 @@ export const API = {
   repro: '/api/dev-hub/repro',
   check: '/api/dev-hub/check',
   files: '/api/dev-hub/files',
+  artifact: '/api/dev-hub/artifact',
   diff: '/api/dev-hub/diff',
   fileNote: '/api/dev-hub/file-note',
   deleteItem: '/api/dev-hub/item/delete',

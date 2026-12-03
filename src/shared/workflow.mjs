@@ -27,7 +27,7 @@ export const REVIEW_MAX_AUTO_ROUNDS = 3
  * 顺序即默认派发顺序（1 位 → 方向；2 位 → 方向 + 正确性；3 位 → 再加风险）。
  */
 export const REVIEWER_ROLES = [
-  { id: 'direction', label: '方向', focus: '实现方向是否符合目标与验收标准；有没有偏离需求、过度设计或做小了' },
+  { id: 'direction', label: '方向', focus: '实现方向是否符合目标、验收标准与已确认实施方案；有没有偏离需求、过度设计或做小了' },
   { id: 'correctness', label: '正确性', focus: '实现是否正确，边界/异常/失败路径是否处理，测试是否覆盖到新增行为' },
   { id: 'risk', label: '风险', focus: '兼容性、数据与迁移、性能、权限、回滚与可观测性等隐患，以及是否留下未说明的缺口' },
 ]

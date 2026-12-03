@@ -236,7 +236,7 @@ function runExecutableInput(bin, args, { input = '', cwd, timeout = 0, maxBuffer
 }
 
 /** 用 Claude Code 的一次性 -p 会话跑结构化任务（澄清/评审等只读阶段）。 */
-async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claude', timeoutMs = 0, onStarted = null } = {}) {
+async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claude', timeoutMs = 0, allowedTools = null, tools = null, onStarted = null } = {}) {
   const startedAt = Date.now()
   const bin = await claudeBinary()
   const schemaText = schema
@@ -244,7 +244,13 @@ async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claud
     : ''
   // stream-json 先发 system/init 事件，里面带真实 session_id；评审还在跑时就能
   // 把审核会话 id 写回台账，UI 可以通过 JSONL 看实时动态。
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--name', String(label).slice(0, 60)]
+  const baseArgs = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--name', String(label).slice(0, 60)]
+  // 只给方案这类一次性结构化任务收窄工具集：避免模型派生 Agent 子代理把预算耗在调研里。
+  // --tools 在较新 CLI 上会把可用内置工具裁到只剩 Read/Grep/Glob；老版本不认，下面会降级重试。
+  const toolArgs = []
+  if (tools) toolArgs.push('--tools', String(tools))
+  if (allowedTools) toolArgs.push('--allowedTools', String(allowedTools))
+  const args = [...baseArgs, ...toolArgs]
   let startedSessionId = null
   let streamBuffer = ''
   const handleChunk = (chunk) => {
@@ -264,14 +270,30 @@ async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claud
       } catch { /* 非 JSON 片段 */ }
     }
   }
-  const { stdout, stderr } = await runExecutableInput(bin, args, {
-    input: `${String(prompt ?? '')}${schemaText}`,
-    cwd: cwd ?? process.cwd(),
-    timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : 0,
-    maxBuffer: 16 * 1024 * 1024,
-    env: process.env,
-    onData: handleChunk,
-  })
+  let runResult
+  try {
+    runResult = await runExecutableInput(bin, args, {
+      input: `${String(prompt ?? '')}${schemaText}`,
+      cwd: cwd ?? process.cwd(),
+      timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : 0,
+      maxBuffer: 16 * 1024 * 1024,
+      env: process.env,
+      onData: handleChunk,
+    })
+  } catch (error) {
+    // 老版本 Claude CLI 不认识 --tools/--allowedTools：降级为不限制工具，但 prompt 仍要求只读、不派生子代理。
+    if (toolArgs.length && /unknown option|unexpected argument|unrecognized option|invalid.*tools/i.test(String(error?.message ?? error))) {
+      runResult = await runExecutableInput(bin, baseArgs, {
+        input: `${String(prompt ?? '')}${schemaText}`,
+        cwd: cwd ?? process.cwd(),
+        timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : 0,
+        maxBuffer: 16 * 1024 * 1024,
+        env: process.env,
+        onData: handleChunk,
+      })
+    } else throw error
+  }
+  const { stdout, stderr } = runResult
   let sessionId = null
   let resultEvent = null
   for (const line of String(stdout ?? '').split(/\r?\n/)) {
@@ -4014,6 +4036,77 @@ async function collectItemFiles({ repo, item, profile }) {
   return result
 }
 
+/**
+ * 台账内流程产出：分析报告、上下文包、证据快照等。
+ * 这些文件在 `.dev-hub/`，不属于代码变更/提交；单独列出来，避免“分析报告写完了但界面看不到”。
+ */
+async function listFlowArtifacts(repo, item) {
+  const id = safeId(String(item?.id ?? ''))
+  if (!id) return []
+  // 独立工作区的上下文包写在 worktree 的 .dev-hub 里，台账主目录里不一定有；
+  // 两边都扫，同名时以 worktree（当前流程实际使用的那份）为准。
+  const roots = [{ base: dataDir(repo), labelBase: ledgerRelativeBase(repo), source: 'ledger' }]
+  try {
+    const workRoot = await workRootOf(repo, item)
+    const workBase = dataDir(workRoot)
+    if (resolve(workBase) !== resolve(roots[0].base) && await exists(workBase)) {
+      roots.push({ base: workBase, labelBase: workRoot, source: 'worktree' })
+    }
+  } catch { /* 没有 worktree/路径不可读：只扫主台账 */ }
+  const groups = [
+    { dir: 'context', kind: 'context', filter: null },
+    { dir: 'reports', kind: 'report', filter: (name) => name.startsWith(`${id}.`) || name.startsWith(`${id}-`) },
+    { dir: 'evidence', kind: 'evidence', filter: null },
+  ]
+  const byName = new Map()
+  for (const root of roots) {
+    for (const group of groups) {
+      const dir = group.kind === 'evidence'
+        ? join(root.base, 'evidence', 'ui', id)
+        : join(root.base, group.dir, ...(group.kind === 'context' ? [id] : []))
+      try {
+        for (const entry of await readdir(dir)) {
+          if (group.filter && !group.filter(entry)) continue
+          const absPath = join(dir, entry)
+          try {
+            const info = await stat(absPath)
+            if (!info.isFile()) continue
+            const rel = repoRelative(root.labelBase, absPath) || join(root.base.replace(root.labelBase, ''), group.dir, entry)
+            const name = rel.replace(/\\/g, '/')
+            byName.set(name, {
+              name,
+              label: String(entry),
+              kind: group.kind,
+              size: info.size,
+              updatedAt: info.mtime.toISOString(),
+              report: group.kind === 'report'
+                || /(^|\/)(60-REPORT|REPORT|report)[^/]*\.(md|html?)$/i.test(name)
+                || /report/i.test(entry),
+              absPath,
+              source: root.source,
+            })
+          } catch { /* 单个文件读不到不影响其它产出 */ }
+        }
+      } catch { /* 目录不存在：该流程没有这类产出 */ }
+    }
+  }
+  return [...byName.values()]
+    .sort((a, b) => (Number(b.report) - Number(a.report)) || (Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) || a.name.localeCompare(b.name))
+    .slice(0, 40)
+}
+
+/** 只把可展示字段发给浏览器；绝对路径不出本机。 */
+function publicArtifact(entry) {
+  return {
+    name: entry.name,
+    label: entry.label,
+    kind: entry.kind,
+    size: entry.size,
+    updatedAt: entry.updatedAt,
+    report: Boolean(entry.report),
+  }
+}
+
 /** 报告用的 git 事实：单库读 branch/HEAD；虚拟库以成员库证据为准，不伪造某个成员库的 diff。 */
 async function gitEvidenceOf(repo, item, profile) {
   const target = workspaceTarget(profile, item, repo)
@@ -6280,6 +6373,10 @@ export function createRoutes(ctx) {
             language: conventions?.project?.language ?? '',
           })
           const designEngine = projectAutomation(profile, repo).engine
+          const externalDesignTimeout = Number.isFinite(Number(process.env.DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS))
+            ? Math.max(60000, Number(process.env.DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS))
+            : 300000
+          const designTimeout = designEngine === 'dsh' ? 180000 : externalDesignTimeout
           let result = null
           let design = null
           let degraded = false
@@ -6291,19 +6388,25 @@ export function createRoutes(ctx) {
                 prompt,
                 schema: DESIGN_SCHEMA,
                 label: 'devhub-design',
-                timeoutMs: 120000,
+                timeoutMs: designTimeout,
               })
               : await runExternalJson(designEngine, {
                 cwd: repo,
                 prompt,
                 schema: DESIGN_SCHEMA,
                 label: 'devhub-design',
-                timeoutMs: 180000,
+                timeoutMs: designTimeout,
+                // Claude 一次性方案任务只读：工具裁到 Read/Grep/Glob，禁止 Agent 子代理/Bash，避免超时
+                ...(designEngine === 'claude' ? { tools: 'Read,Grep,Glob' } : {}),
               })
             design = normalizeDesign(result.value)
           } catch (error) {
             degraded = true
-            warning = String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 600)
+            const raw = String(error?.message ?? error).replace(/\s+/g, ' ')
+            const timeoutSeconds = Math.round(designTimeout / 1000)
+            warning = /timeout/i.test(raw)
+              ? `方案生成超时（约 ${timeoutSeconds} 秒），已先用规则兜底`
+              : raw.slice(0, 600)
             design = fallbackDesign({ plan, files, scope, spec, policy, description })
           }
           design.required = Boolean(policy.required)
@@ -7463,7 +7566,42 @@ export function createRoutes(ctx) {
           const deviation = item.workflow?.design
             ? designDeviation({ design: item.workflow.design, files: files.files ?? [], scope: item.scope })
             : null
-          sendJson(res, 200, { ...files, ...(deviation ? { designDeviation: deviation } : {}) })
+          const artifacts = await listFlowArtifacts(repo, item)
+          sendJson(res, 200, {
+            ...files,
+            ...(deviation ? { designDeviation: deviation } : {}),
+            artifacts: artifacts.map(publicArtifact),
+          })
+        } catch (error) {
+          sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    },
+    // 台账内流程产出（分析报告/上下文包）：只读预览，不参与提交
+    {
+      kind: 'exact',
+      path: API.artifact,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'forbidden: loopback only' })
+        if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' })
+        try {
+          const profile = await loadProfile()
+          const repo = await activeRepo(profile)
+          if (!repo) throw new Error('尚未选择代码库')
+          const item = await readItemLocal(profile, repo, query(req.url, 'id'))
+          if (!item) throw new Error('开发项不存在')
+          const artifacts = await listFlowArtifacts(repo, item)
+          const name = query(req.url, 'name')
+          if (!name) return sendJson(res, 200, { ok: true, artifacts: artifacts.map(publicArtifact) })
+          const artifact = artifacts.find((entry) => entry.name === name)
+          if (!artifact) throw new Error('流程产出不存在或已被删除')
+          if (!/\.(md|markdown|txt|json|log|html?|csv|xml|yaml|yml)$/i.test(artifact.label)) {
+            throw new Error('这个产出不是文本文件，不能在线预览')
+          }
+          const info = await stat(artifact.absPath)
+          if (info.size > 512 * 1024) throw new Error('产出超过 512KB，请到本机打开文件')
+          const content = await readFile(artifact.absPath, 'utf8')
+          sendJson(res, 200, { ok: true, artifact: { ...publicArtifact(artifact), content } })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
         }

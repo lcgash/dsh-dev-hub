@@ -34,7 +34,7 @@ test('需求澄清工作区：把 chat store 中的草稿投影成可管理卡�
   store.clearChat(REPO, 'new')
 })
 
-test('已创建流程的澄清卡显示「已进入开发」，不会一直停在计划待确认', () => {
+test('已创建流程的澄清卡按流程真实阶段显示，而不是永远停在「已进入开发」', () => {
   store.clearChat(REPO, 'new')
   const chat = store.startNewChat(REPO, '已开工需求', 'new')
   store.saveChat(REPO, chat.id, {
@@ -42,14 +42,23 @@ test('已创建流程的澄清卡显示「已进入开发」，不会一直停�
     pendingPlan: { id: 'p1', plan: { steps: ['a'] } },
     flowId: 'flow-done',
   }, 'new')
-  const cards = clarificationCards(REPO, [{ id: 'flow-done', title: '已开工需求' }])
-  assert.equal(cards[0].flowId, 'flow-done')
-  assert.equal(cards[0].status.label, '已进入开发')
+  // 流程已经完成：不能再显示「已进入开发」
+  const done = clarificationCards(REPO, [{ id: 'flow-done', title: '已开工需求', status: 'done', stage: 'done' }])
+  assert.equal(done[0].flowId, 'flow-done')
+  assert.equal(done[0].status.label, '已完成')
 
-  // 旧对话没有 flowId，只能按标题匹配：状态也必须跟着变成已进入开发
+  // 开发中 / 评审中 / 测试验证 也要显示对应阶段
+  const developing = clarificationCards(REPO, [{ id: 'flow-done', title: '已开工需求', status: 'developing', stage: 'develop' }])
+  assert.equal(developing[0].status.label, '开发中')
+  const reviewing = clarificationCards(REPO, [{ id: 'flow-done', title: '已开工需求', status: 'reviewing', stage: 'review', reviewState: 'pending' }])
+  assert.equal(reviewing[0].status.label, '评审中')
+  const verifying = clarificationCards(REPO, [{ id: 'flow-done', title: '已开工需求', status: 'verifying', stage: 'verify' }])
+  assert.equal(verifying[0].status.label, '测试验证')
+
+  // 旧对话没有 flowId，只能按标题匹配：状态也必须跟着流程阶段走
   const legacy = store.startNewChat(REPO, '旧对话', 'new')
   store.saveChat(REPO, legacy.id, { messages: [{ role: 'user', text: '旧对话' }], pendingPlan: { id: 'p2', plan: {} } }, 'new')
-  const legacyCards = clarificationCards(REPO, [{ id: 'flow-old', title: '旧对话' }])
-  assert.equal(legacyCards.find((card) => card.id === legacy.id).status.label, '已进入开发')
+  const legacyCards = clarificationCards(REPO, [{ id: 'flow-old', title: '旧对话', status: 'done', stage: 'done' }])
+  assert.equal(legacyCards.find((card) => card.id === legacy.id).status.label, '已完成')
   store.clearChat(REPO, 'new')
 })

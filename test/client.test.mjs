@@ -427,8 +427,8 @@ test('回归：状态与阶段文案相同时只显示一次，不再并排重�
   // 开发中/已完成等状态与阶段同义时，只保留 StatusPill；阶段文案不同才追加 Tag
   assert.match(index, /const showStageTag = stageLabelText !== statusLabelText/)
   assert.match(index, /showStageTag \? h\(Tag, \{ tone: 'neutral' \}, stageLabelText\) : null/)
-  // 「流程」卡片的当前阶段已经由阶段条高亮表达，不再额外挂一个同文案 Tag
-  const flowCard = index.slice(index.indexOf("styles.sectionTitle }, '流程'"), index.indexOf('h(ArrowSteps'))
+  // 「工作流」卡片的当前阶段已经由阶段条高亮表达，不再额外挂一个同文案 Tag
+  const flowCard = index.slice(index.indexOf("styles.sectionTitle }, '工作流'"), index.indexOf('h(ArrowSteps'))
   assert.ok(flowCard.length > 0)
   assert.doesNotMatch(flowCard, /STAGE_LABELS\[stage\]/)
   // 首页列表行同理：状态与阶段同义时只留 StatusPill
@@ -961,8 +961,8 @@ test('回归：只保留一处输入（下一步），会话动态只读；下�
   assert.doesNotMatch(panel, /<textarea|h\('textarea'/)
   assert.match(panel, /更早的 \$\{head\.length\} 条/)
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
-  // 下一步应该在「流程」阶段条之后（说完话就是在推动流程）
-  const flowPos = index.indexOf("h('span', { style: styles.sectionTitle }, '流程')")
+  // 下一步应该在「工作流」阶段条之后（说完话就是在推动流程）
+  const flowPos = index.indexOf("h('span', { style: styles.sectionTitle }, '工作流')")
   const nextPos = index.indexOf('renderNextStep(),')
   assert.ok(flowPos > 0 && nextPos > flowPos, '下一步应排在流程阶段条之后')
 })
@@ -1004,7 +1004,7 @@ test('聊天恢复：确认/计划阶段没有可操作卡片时解锁输入，�
   assert.doesNotMatch(chat, /onStateLoaded/)
   // 旧组件请求还在飞时，新组件轮询 chat store，收尾后自动载入结果而不是永远空白
   assert.match(chat, /isConversationRunning\(state\.repo\.path, scope, activeChatIdRef\.current, resumeKind\)\) \{/)
-  assert.match(chat, /上一轮请求还在收尾/)
+  assert.match(chat, /jobProgressLabel\(job\)/)
   assert.match(chat, /const stillRunning = isConversationRunning\(repoPath, scope, activeChatIdRef\.current, resumeKind\)/)
 })
 
@@ -1199,8 +1199,9 @@ test('回归：流程类型支持第三类「分析」，详情/列表/报告/�
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
   assert.match(index, /analysis: '分析'/)
   assert.match(index, /INTENT_ORDER = \['bug', 'feature', 'refactor', 'analysis'\]/)
-  assert.match(index, /nextIntentOf/)
-  assert.match(index, /分析流程只读：不建 worktree、不产生提交/)
+  assert.match(index, /async function changeFlowIntent/)
+  assert.doesNotMatch(index, /nextIntentOf/, '流程类型不再用隐式循环，改为直接下拉选择')
+  assert.match(index, /分析流程只读：会清空本轮评审\/测试\/提交结论/)
   assert.match(index, /entry\.id !== 'submit'/)
 
   const home = await readFile(new URL('../src/client/home.mjs', import.meta.url), 'utf8')
@@ -2095,7 +2096,7 @@ test('聊天任务恢复：切页/刷新回来 job 与进度可见，不会静�
   const { readFile } = await import('node:fs/promises')
   const chat = await readFile(new URL('../src/client/chat.mjs', import.meta.url), 'utf8')
   assert.match(chat, /setJob\(conversation\?\.job \?\? null\)/)
-  assert.match(chat, /正在等待工作站返回/)
+  assert.match(chat, /jobProgressLabel\(job\)/)
   assert.match(chat, /setJob\(conversation\?\.job \?\? null\)/)
   assert.match(chat, /resumeTriedRef\.current = false/)
 })
@@ -2115,7 +2116,7 @@ test('需求澄清工作区：独立页签 + 空工作区首屏引导', async ()
   const { readFile } = await import('node:fs/promises')
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
   const home = await readFile(new URL('../src/client/home.mjs', import.meta.url), 'utf8')
-  assert.match(index, /value: 'clarify', label: '需求澄清'/)
+  assert.match(index, /value: 'clarify', label: '需求'/)
   assert.match(index, /ClarificationWorkspace/)
   assert.match(index, /onOpenClarifications: \(\) => setTab\('clarify'\)/)
   assert.match(home, /从一次需求澄清开始/)
@@ -2127,7 +2128,7 @@ test('需求澄清工作区取代「新建流程」顶层页签：聊天页归�
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(index, /value: 'chat', label: '新建流程'/)
   assert.match(index, /value: tab === 'chat' \? 'clarify' : tab/)
-  assert.match(index, /value: 'clarify', label: '需求澄清'/)
+  assert.match(index, /value: 'clarify', label: '需求'/)
   const home = await readFile(new URL('../src/client/home.mjs', import.meta.url), 'utf8')
   assert.match(home, /children: '开始需求澄清'/)
 })
@@ -2415,8 +2416,9 @@ test('长任务进度：计时从 job.at 恢复，文案不再暴露底层 AI �
   const { readFile } = await import('node:fs/promises')
   const chat = await readFile(new URL('../src/client/chat.mjs', import.meta.url), 'utf8')
   assert.match(chat, /startedAt: Number\(job\.at\)/)
-  assert.match(chat, /正在等待工作站返回/)
-  assert.match(chat, /上一轮请求还在收尾/)
+  assert.match(chat, /function jobProgressLabel\(job\)/)
+  assert.match(chat, /正在分析仓库，准备第/)
+  assert.doesNotMatch(chat, /上一轮请求还在收尾/, '进度文案不应暴露内部调度细节')
   assert.match(chat, /正在分析仓库、定位可能要改的文件/)
   assert.match(chat, /props|flex: '0 0 auto', whiteSpace: 'nowrap'/)
 })
@@ -2616,4 +2618,36 @@ test('下一步问答：历史线程按项目+流程留档，并用 DSH 时间�
   assert.match(store, /localStorage/)
   assert.match(store, /devhub:assist-thread:/)
   assert.doesNotMatch(index, /alignSelf: 'flex-end', maxWidth: '86%'/)
+})
+
+test('聊天配色：用户气泡跟随品牌 token，不再硬编码插件紫', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const chat = await readFile(new URL('../src/client/chat.mjs', import.meta.url), 'utf8')
+  const common = await readFile(new URL('../src/client/common.mjs', import.meta.url), 'utf8')
+  assert.match(chat, /color-mix\(in srgb, \${T\.brand} 14%, \${T\.surface}\)/)
+  assert.match(chat, /color-mix\(in srgb, \${T\.brand} 24%, \${T\.border}\)/)
+  assert.doesNotMatch(chat, /#6049e7 22%/, '独立版品牌是 macOS 蓝，不能硬编码插件紫')
+  assert.doesNotMatch(common, /#6049e7 12%/, '信息卡也不能硬编码插件紫')
+  assert.match(common, /info: 'var\(--devhub-brand/, 'info 强调色也必须跟随品牌 token')
+  assert.match(common, /infoSoft: 'var\(--devhub-brand-soft/, 'info 淡底也必须跟随品牌 token')
+})
+
+test('流程详情：台账内分析报告单独展示、可预览，不混进代码变更', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
+  assert.match(index, /const artifacts = filesInfo\?\.artifacts \?\? \[\]/)
+  assert.match(index, /流程产出/)
+  assert.match(index, /分析报告\/上下文包在 \.dev-hub 内，不参与代码提交/)
+  assert.match(index, /openArtifact/)
+  assert.match(index, /API\.artifact/)
+  assert.match(index, /代码文件没有改动；分析报告\/上下文产出在下方「流程产出」/)
+})
+
+test('流程产出预览：Markdown 文件用 MarkdownView 渲染，其它文本仍按源码展示', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
+  assert.match(index, /import \{ MarkdownView \} from '\.\/markdown\.mjs'/)
+  const markdownCondition = "/\\.(md|markdown)$/i.test(String(artifactPreview.label"
+  assert.ok(index.includes(markdownCondition))
+  assert.match(index, /h\(MarkdownView, \{ text: String\(artifactPreview\.content/)
 })

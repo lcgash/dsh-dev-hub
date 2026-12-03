@@ -2,6 +2,37 @@
 
 User-visible changes to **dsh-dev-hub**. Dates are in the author's local time zone.
 
+## Unreleased — 2026-11-30
+
+### Added
+
+- **Design confirmation (P0 + P1 gate)**: the chat entry generates an implementation design after the rule-based plan, presents it together with the plan in one confirmation card, stores it in `workflow.design` and provenance, and feeds it into the Context Pack, tech docs and independent review baseline. Required designs cannot start development until confirmed; small changes can skip with a recorded reason.
+- **Design fallback**: when the design agent is unavailable, the workstation produces a rule-based design (`degraded: true`) instead of blocking flow creation.
+- **Detail page and report**: flow details can review the design summary/change points/compatibility and rollback; reports include a design field and block.
+- **Design deviation and change**: when actual changes differ from the confirmed design (undeclared files or out-of-scope changes), the detail page flags it and lets you record a design change (revision+1, invalidates review/test results, then re-verifies).
+- **Non-chat entry**: flows can generate/confirm an implementation design from the detail page; legacy flows are not forced.
+
+### Fixed
+
+- Standalone add-project: canceling the folder picker no longer surfaces the raw osascript error (`-128` / user canceled) as a failure.
+- Standalone add-project: the "Choose folder" button no longer wraps to two lines.
+- Chat user bubbles now follow the brand/theme color (macOS blue in standalone, brand purple in the plugin, darker in dark mode) instead of hardcoded purple.
+- Long-running task progress now uses plain language ("Analyzing the repository and preparing clarification round N…" / "Generating the development plan…") instead of internal scheduling copy.
+- Design generation: external Claude is restricted to Read/Grep/Glob (older CLIs fall back automatically), with Agent subagents/Bash disabled; the timeout is raised from 180s to 300s (`DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS`); rule fallback now shows the real reason (e.g. timeout seconds) instead of a generic failure message.
+- Flow artifacts: analysis reports/context packs/evidence under `.dev-hub` are listed separately as "Flow artifacts" in the flow detail and can be previewed, instead of being invisible because ledger files are excluded from code changes. Both the main ledger and the isolated worktree ledger are scanned.
+- Analysis report previews render Markdown (headings/lists/bold/inline code/quotes/code blocks/tables) instead of showing raw `#` and `**`. The renderer never injects HTML; raw tags and `javascript:` links are handled safely.
+- More explicit work types: the chat entry offers Auto-detect / read-only analysis / diagnose-fix / feature / refactor, and the plan and flow creation keep that choice. Purely diagnostic descriptions ("analyze and locate the root cause, confirm or eliminate GC") are no longer misclassified as fixes just because they contain weak bug words like "timeout".
+- Navigation naming and order: the standalone sidebar and plugin tabs now use "Requirements → Workflows → Sessions → Settings"; "Requirement clarification" is shortened to "Requirements" and "Flows" is renamed "Workflows".
+- Sidebar badge semantics: the Workflows badge counts only in-progress/pending flows (completed ones are excluded), explains itself on hover, and hides at zero so it no longer disagrees with the "In progress" count in the top-right.
+- Three-level sidebar navigation: project → Workflows → individual flow entries. Clicking an entry opens that flow's detail; clicking "Workflows" returns to the project's workflow list (same path as the home button: clears the current flow and returns to the home list). Up to eight entries are shown, with a +N hint to open the list.
+- The standalone header no longer shows the "All projects · In progress" drawer button; project switching and workflow lists live in the left sidebar, leaving only the home button and guide in the header.
+- The flow detail type is now a direct selector. Converting an existing flow to read-only analysis clears current review/test/submission results and the implementation-design binding; flows with commits are rejected and require a new analysis flow.
+
+### Changed
+
+- The direction reviewer prompt now asks whether the implementation deviates from the confirmed design.
+- Design fingerprints use a browser-safe stable short hash shared by client and host.
+
 ## 0.2.0-beta.1 — 2026-11-27
 
 ### Added

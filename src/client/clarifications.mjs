@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react'
 import { h } from './i18n.mjs'
 import { API } from '../shared/api.mjs'
+import { REVIEW_STATUS_LABELS, STAGE_LABELS } from '../shared/workflow.mjs'
 import {
   Button,
   EmptyState,
@@ -20,8 +21,32 @@ import { getConversation, listChats } from './chat-store.mjs'
 import { askConfirm } from './confirm.mjs'
 import { api } from './common.mjs'
 
+/**
+ * 已创建流程的澄清卡不能永远显示「已进入开发」：流程可能已经完成、在评审、
+ * 在测试验证或阻塞。这里直接按流程台账的 stage/status/reviewState 投影。
+ */
+function flowStatus(flow) {
+  const stage = flow?.stage ?? null
+  if (flow?.status === 'done' || stage === 'done') return { label: STAGE_LABELS.done, tone: 'ok' }
+  if (flow?.status === 'blocked') return { label: '阻塞', tone: 'danger' }
+  if (!stage) return { label: '已建流程', tone: 'neutral' }
+  if (stage === 'review') {
+    const reviewState = flow.reviewState ?? 'idle'
+    const tone = reviewState === 'failed' || reviewState === 'error' ? 'danger' : reviewState === 'pending' ? 'accent' : 'warn'
+    return { label: REVIEW_STATUS_LABELS[reviewState] ?? STAGE_LABELS.review, tone }
+  }
+  if (stage === 'verify') return { label: STAGE_LABELS.verify, tone: 'accent' }
+  if (stage === 'submit') return { label: STAGE_LABELS.submit, tone: 'warn' }
+  if (stage === 'develop') return { label: STAGE_LABELS.develop, tone: 'accent' }
+  if (stage === 'plan' || stage === 'techdoc' || stage === 'discovery') {
+    return { label: STAGE_LABELS[stage] ?? '已建流程', tone: 'neutral' }
+  }
+  return { label: '已建流程', tone: 'neutral' }
+}
+
 function statusOf(conversation, matchedFlow = null) {
-  if (conversation?.flowId || matchedFlow?.id) return { label: '已进入开发', tone: 'ok' }
+  if (matchedFlow?.id) return flowStatus(matchedFlow)
+  if (conversation?.flowId) return { label: '已建流程', tone: 'neutral' }
   const job = conversation?.job ?? null
   if (job) {
     const label = job.kind === 'clarify'
@@ -143,14 +168,19 @@ export function ClarificationWorkspace({ repoPath, refreshNonce = 0, onOpen, onO
   useEffect(() => {
     if (!repoPath) { setCards([]); return }
     let alive = true
-    api(API.items).then((body) => {
-      if (!alive) return
-      setCards(clarificationCards(repoPath, body?.items ?? []))
-      setError('')
-    }).catch((err) => {
-      if (alive) setError(String(err?.message ?? err))
-    })
-    return () => { alive = false }
+    const load = () => {
+      api(API.items).then((body) => {
+        if (!alive) return
+        setCards(clarificationCards(repoPath, body?.items ?? []))
+        setError('')
+      }).catch((err) => {
+        if (alive) setError(String(err?.message ?? err))
+      })
+    }
+    load()
+    // 流程可能在澄清页开着的时候完成/进入评审：定期刷新，别让卡片状态停在创建时
+    const timer = setInterval(load, 10000)
+    return () => { alive = false; clearInterval(timer) }
   }, [repoPath, refreshNonce])
 
   async function remove(card) {
