@@ -962,7 +962,8 @@ test('实施方案生成：外部 CLI 收窄工具集、给足超时，失败原
   const index = await readFile(new URL('../src/index.mjs', import.meta.url), 'utf8')
   const chat = await readFile(new URL('../src/client/chat.mjs', import.meta.url), 'utf8')
   // 方案 agent 不允许派生 Agent 子代理，否则 3 分钟预算会被调研吃掉（真实事故）
-  assert.match(index, /tools: 'Read,Grep,Glob'/)
+  assert.match(index, /tools: ''/)
+  assert.match(index, /noTools: designEngine !== 'dsh'/)
   assert.match(index, /DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS/)
   assert.match(index, /方案生成超时（约 \$\{timeoutSeconds\} 秒），已先用规则兜底/)
   // 规则兜底要带真实原因，不能只显示一句泛泛的“生成失败”

@@ -508,4 +508,4 @@ design: pendingPlan.design
 
 - 方案指纹使用浏览器安全的稳定短哈希，不引入 `node:crypto`，保证 client 与 host 都能 import `core/design.mjs`；
 - required 方案的“确认”在 UI 与 host 双重校验：UI 禁止未确认开工，host `create` 拒绝 `status: pending` 的 required 方案；
-- 方案生成失败不阻塞：host 返回规则兜底，required 时用户仍需在卡片上显式确认，评审会把 `degraded` 当成风险信号；外部 Claude 方案任务只开放 Read/Grep/Glob（禁止 Agent/Bash），默认 300s 超时，兜底时把真实原因回传界面。
+- 方案生成失败不阻塞：host 返回规则兜底，required 时用户仍需在卡片上显式确认，评审会把 `degraded` 当成风险信号；外部 Claude 方案任务改为无工具快速生成（prompt 带候选文件命中行），默认 240s 超时，兜底时把真实原因回传界面。

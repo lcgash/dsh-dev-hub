@@ -95,3 +95,20 @@ test('侧栏选中跟随 Panel 实际流程：切项目/恢复上次流程后仍
   assert.ok(index.includes('activeFlowId: activeFlowId ?? openFlow?.id ?? null'))
   assert.ok(index.includes('setActiveFlowId(null)'), '切项目/回列表必须清掉侧栏选中')
 })
+
+test('侧栏工作流超过 8 条：+N 是展开开关，不再只是跳回列表', async () => {
+  const items = Array.from({ length: 12 }, (_, index) => ({ id: `flow-${index}`, title: `流程 ${index}`, status: 'done' }))
+  const html = renderToStaticMarkup(h(StandaloneSidebar, {
+    state: { profile: { repoCards: [{ path: '/tmp/a', name: 'a' }] }, repo: { path: '/tmp/a' }, items },
+    tab: 'flows',
+    onTab() {}, onSelectTarget() {}, onNewProject() {}, onManageProjects() {}, counts: {},
+    activeFlowId: null,
+  }))
+  assert.match(html, />\+4</, '12 条时折叠显示 +4')
+  assert.match(html, /流程 7/)
+  assert.doesNotMatch(html, /流程 8/)
+  const { readFile } = await import('node:fs/promises')
+  const source = await readFile(new URL('../src/client/standalone-sidebar.mjs', import.meta.url), 'utf8')
+  assert.match(source, /setFlowsExpanded\(\(value\) => !value\)/)
+  assert.doesNotMatch(source, /onClick: \(\) => onTab\('flows'\)/, '+N 不能再只是回列表')
+})

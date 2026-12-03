@@ -248,7 +248,7 @@ async function runClaudeJson({ cwd, prompt, schema = null, label = 'devhub-claud
   // 只给方案这类一次性结构化任务收窄工具集：避免模型派生 Agent 子代理把预算耗在调研里。
   // --tools 在较新 CLI 上会把可用内置工具裁到只剩 Read/Grep/Glob；老版本不认，下面会降级重试。
   const toolArgs = []
-  if (tools) toolArgs.push('--tools', String(tools))
+  if (tools !== null && tools !== undefined) toolArgs.push('--tools', String(tools))
   if (allowedTools) toolArgs.push('--allowedTools', String(allowedTools))
   const args = [...baseArgs, ...toolArgs]
   let startedSessionId = null
@@ -6360,6 +6360,7 @@ export function createRoutes(ctx) {
           const conventions = await loadConventions(repo)
           const commands = loaded?.project?.context?.commands ?? {}
           const constraints = (conventions?.constraints ?? []).map((entry) => String(entry?.rule ?? entry?.title ?? '')).filter(Boolean)
+          const designEngine = projectAutomation(profile, repo).engine
           const prompt = buildDesignPrompt({
             description,
             spec,
@@ -6371,11 +6372,13 @@ export function createRoutes(ctx) {
             commands,
             intent,
             language: conventions?.project?.language ?? '',
+            // 外部一次性 CLI 不再给工具：让它基于已确认计划/候选文件快速出方案，
+            // 避免 5 分钟都在读文件/搜索后超时（大任务真实事故）。
+            noTools: designEngine !== 'dsh',
           })
-          const designEngine = projectAutomation(profile, repo).engine
           const externalDesignTimeout = Number.isFinite(Number(process.env.DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS))
             ? Math.max(60000, Number(process.env.DEVHUB_EXTERNAL_DESIGN_TIMEOUT_MS))
-            : 300000
+            : 240000
           const designTimeout = designEngine === 'dsh' ? 180000 : externalDesignTimeout
           let result = null
           let design = null
@@ -6396,8 +6399,8 @@ export function createRoutes(ctx) {
                 schema: DESIGN_SCHEMA,
                 label: 'devhub-design',
                 timeoutMs: designTimeout,
-                // Claude 一次性方案任务只读：工具裁到 Read/Grep/Glob，禁止 Agent 子代理/Bash，避免超时
-                ...(designEngine === 'claude' ? { tools: 'Read,Grep,Glob' } : {}),
+                // Claude 方案任务无工具：直接基于已确认计划生成，避免调研超时
+                ...(designEngine === 'claude' ? { tools: '' } : {}),
               })
             design = normalizeDesign(result.value)
           } catch (error) {

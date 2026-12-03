@@ -157,6 +157,17 @@ test('buildDesignPrompt：带需求证据、计划与 file:line 要求，输出�
   assert.match(prompt, /contracts/)
   assert.match(prompt, /不要派生子代理/)
   assert.match(prompt, /2 分钟内/)
+
+  const fast = buildDesignPrompt({
+    description: '给 webhook 加重试',
+    spec: { problem: '失败后通知丢失' },
+    recon: { files: [{ path: 'src/a.js', why: '命中 retry', matches: [{ line: 20, text: 'retry()' }] }] },
+    scope: ['src'],
+    plan: { steps: ['a'] },
+    noTools: true,
+  })
+  assert.match(fast, /不能读取文件/)
+  assert.match(fast, /L20: retry\(\)/)
   assert.match(prompt, /verification/)
   assert.deepEqual(DESIGN_SCHEMA.required, ['summary', 'changes'])
 
@@ -283,7 +294,7 @@ test('PlanCard：方案与计划同卡；无方案时按 required 给出生成�
     plan,
     design: normalizeDesign({ status: 'pending', required: true, summary: '规则方案', changes: [{ path: 'src/a.js', action: 'modify' }], degraded: true, mode: 'required' }),
     designPolicy: { mode: 'required', required: true },
-    designWarning: '方案生成超时（约 300 秒），已先用规则兜底',
+    designWarning: '方案生成超时（约 240 秒），已先用规则兜底',
     live: true,
   }))
   assert.match(degraded, /规则兜底/)

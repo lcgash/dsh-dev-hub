@@ -2317,7 +2317,8 @@
     "已切换工作类型为「{value1}」：请重新生成计划，确认步骤与验收是否匹配。": "Work type switched to “{value1}”. Regenerate the plan and check whether its steps and acceptance still match.",
     "{value1} 个进行中/待处理的工作流": "{value1} active/pending workflows",
     "{value1} 个运行中的会话": "{value1} running sessions",
-    "还有 {value1} 个工作流，打开工作流列表查看": "{value1} more workflows; open the workflow list to see them all"
+    "还有 {value1} 个工作流，打开工作流列表查看": "{value1} more workflows; open the workflow list to see them all",
+    "展开剩余 {value1} 个工作流": "Show {value1} more workflows"
   },
   "templateValues": {
     "通过": "passed",

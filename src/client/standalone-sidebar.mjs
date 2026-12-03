@@ -119,6 +119,7 @@ function projectRows(state) {
 }
 
 export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProject, onManageProjects, switching = false, counts = {}, activeFlowId = null, onOpenFlow = null }) {
+  const [flowsExpanded, setFlowsExpanded] = useState(false)
   const rows = projectRows(state)
   return h('aside', {
     className: 'devhub-sidebar',
@@ -168,7 +169,7 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
                 : `${badge} 个运行中的会话`)
               : null
             const flows = item.id === 'flows' ? (state?.items ?? []).filter((flow) => flow?.id) : []
-            const shownFlows = flows.slice(0, 8)
+            const shownFlows = flowsExpanded ? flows : flows.slice(0, 8)
             const childActive = tab === item.id && !(item.id === 'flows' && activeFlowId)
             return h('div', { key: item.id },
               h(ChildRow, {
@@ -193,13 +194,13 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
                     active: tab === 'flows' && activeFlowId === flow.id,
                     onClick: () => onOpenFlow?.(flow.id),
                   })),
-                  flows.length > shownFlows.length
+                  flows.length > 8
                     ? h('button', {
                       type: 'button',
-                      title: `还有 ${flows.length - shownFlows.length} 个工作流，打开工作流列表查看`,
-                      onClick: () => onTab('flows'),
+                      title: flowsExpanded ? '收起' : `展开剩余 ${flows.length - 8} 个工作流`,
+                      onClick: () => setFlowsExpanded((value) => !value),
                       style: { height: 24, padding: '2px 8px', border: 'none', borderRadius: 6, background: 'transparent', color: S.muted, font: `400 11px ${S.font}`, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit' },
-                    }, `+${flows.length - shownFlows.length}`)
+                    }, flowsExpanded ? '收起' : `+${flows.length - 8}`)
                     : null,
                 )
                 : null,

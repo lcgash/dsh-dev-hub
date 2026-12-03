@@ -165,6 +165,7 @@ export function buildDesignPrompt({
   commands = {},
   intent = 'feature',
   language = '',
+  noTools = false,
 } = {}) {
   const files = (recon?.files ?? []).slice(0, 8)
   // 需求/计划文本可能很长：逐个截断，避免一次 prompt 把外部 CLI 拖进长上下文。
@@ -190,7 +191,13 @@ export function buildDesignPrompt({
     `- 术语：${join((spec.glossary ?? []).map((entry) => `${entry.term}=${entry.meaning}`), { maxItems: 8, maxChars: 1200 }) || '（无）'}`,
     '',
     '【仓库探测证据】（只读这些候选及直接调用方，不要从零全仓搜索）',
-    `候选文件：\n${promptList(files.map((file) => `${file.path}${file.why ? `（${file.why}）` : ''}`), '（没有候选文件）')}`,
+    `候选文件与命中行：\n${promptList(files.map((file) => {
+      const hits = (file.matches ?? []).slice(0, 3)
+        .map((match) => `L${match?.line ?? '?'}: ${String(match?.text ?? '').trim().slice(0, 180)}`)
+        .filter((hit) => !hit.endsWith(': '))
+        .join(' / ')
+      return `${file.path}${file.why ? `（${file.why}）` : ''}${hits ? `；命中：${hits}` : ''}`
+    }), '（没有候选文件）')}`,
     '',
     '【规则计划（作为输入，不要求你服从其中步骤）】',
     `- 摘要：${text(plan.summary, 2000) || '（未生成）'}`,
@@ -209,9 +216,17 @@ export function buildDesignPrompt({
     `- 流程类型：${intent}`,
     '',
     '规则：',
-    '- 时间盒：最多读 8 个文件（只用 Read/Grep/Glob），**不要派生子代理**（不要使用 Agent/SendMessage），不要运行 Bash，不要做多轮试探。',
-    '- 如果 2 分钟内不足以确认，直接把不确定写进 assumptions/openQuestions，先给出可执行方案；不要为了补证据而超时。',
-    '- 先读候选文件与直接调用方，确认现状；引用必须带 `path:line`，禁止编造不存在的文件、符号、接口或数据表。',
+    ...(noTools
+      ? [
+          '- 你不能读取文件（本调用没有工具权限）：只基于下面的需求、规则计划、候选文件与命中行生成方案，不要再声称“已读取”未提供的文件。',
+          '- 不要编造具体的 `path:line`；拿不准的现状写进 assumptions/openQuestions，先给出可执行方案。',
+          '- 时间盒 2 分钟：直接输出方案，不要反复推演或列举无关文件。',
+        ]
+      : [
+          '- 时间盒：最多读 8 个文件（只用 Read/Grep/Glob），**不要派生子代理**（不要使用 Agent/SendMessage），不要运行 Bash，不要做多轮试探。',
+          '- 如果 2 分钟内不足以确认，直接把不确定写进 assumptions/openQuestions，先给出可执行方案；不要为了补证据而超时。',
+          '- 先读候选文件与直接调用方，确认现状；引用必须带 `path:line`，禁止编造不存在的文件、符号、接口或数据表。',
+        ]),
     '- 推荐 1 个方案；另外最多给 2 个备选，说明为什么不选（备选不会被直接执行）。',
     '- changes 必须是仓库内相对路径（不要绝对路径/盘符/..）；只列本次真正要动或要新增的文件。',
     '- 接口/数据/迁移/i18n/配置变更必须写进 contracts；有存量数据或调用方时写清兼容与回滚。',
