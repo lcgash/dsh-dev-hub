@@ -99,7 +99,7 @@ test('按计划开工成功后自动跳到对应流程详情', async () => {
   assert.match(index, /const homeNonceRef = useRef\(homeNonce\)/)
   assert.match(index, /if \(homeNonce === homeNonceRef\.current\) return/)
   // 点 hub 回首页要同时清掉 openFlow，避免重挂载时又跳回旧流程
-  assert.match(index, /setTab\('flows'\); setOpenFlow\(null\); setHomeNonce\(\(value\) => value \+ 1\)/)
+  assert.match(index, /setTab\('flows'\); setOpenFlow\(null\); setActiveFlowId\(null\); setHomeNonce\(\(value\) => value \+ 1\)/)
 })
 
 test('切走页签：未返回的澄清/计划结果写回 chat store，不写已卸载组件', async () => {

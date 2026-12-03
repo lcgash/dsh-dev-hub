@@ -4942,7 +4942,7 @@ import { continuePrompt, describeFlow, suggestNextSteps } from './next-steps.mjs
 
 export { launchDevSession, launchPrompt }
 
-function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openFlowNonce = 0, homeNonce = 0, onScopeChanged = null, hideProjectBar = false }) {
+function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openFlowNonce = 0, homeNonce = 0, onScopeChanged = null, hideProjectBar = false, onFlowSelected = null }) {
   const [state, setState] = useState(null)
   // 独立版首次进入：先给一段 mac 风格的引导，再进入项目初始化。
   // DSH 插件保持原有 SetupForm，不改变插件用户的首屏。
@@ -5130,6 +5130,12 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
     if (!repoPath) return
     savePanelState(repoPath, { selectedId: selected, scrollTop: scrollRef.current })
   }, [selected, state?.repo?.path])
+
+  // 把「当前打开的流程」回传给页面壳：侧栏三级条目要用它做选中高亮，
+  // 包括从项目上次状态/列表卡片恢复出来的流程，不只是侧栏点开的那一次。
+  useEffect(() => {
+    onFlowSelected?.(selected ?? null)
+  }, [selected])
 
   useEffect(() => {
     if (!selected) {
@@ -6230,6 +6236,8 @@ export function DevHubPage({ ctx }) {
   // 小房子按钮的悬停态：默认淡品牌底 + 品牌色屋顶，hover/focus 时反白，明确是「可点」的。
   const [homeHover, setHomeHover] = useState(false)
   const [openFlow, setOpenFlow] = useState(null)
+  // 侧栏高亮以「Panel 实际选中的流程」为准；openFlow 只是“请求打开某流程”的一次性命令
+  const [activeFlowId, setActiveFlowId] = useState(null)
   const [homeNonce, setHomeNonce] = useState(0)
   useEffect(() => {
     if (!drawerOpen) return undefined
@@ -6410,6 +6418,7 @@ export function DevHubPage({ ctx }) {
       setFlowsNonce((value) => value + 1)
       setScopeNonce((value) => value + 1)
       setOpenFlow(null)
+      setActiveFlowId(null)
       setTab('flows')
     } catch (err) {
       setOverviewError(`切换项目失败：${errorText(err)}`)
@@ -6452,7 +6461,7 @@ export function DevHubPage({ ctx }) {
             repo: flowList.repo ?? null,
             workspace: flowList.workspace ?? null,
             // 点了回「流程」列表（切库/多库项目入口在那里），从详情页也能一步回到能切库的地方
-            onClick: () => { setTab('flows'); setOpenFlow(null); setHomeNonce((value) => value + 1) },
+            onClick: () => { setTab('flows'); setOpenFlow(null); setActiveFlowId(null); setHomeNonce((value) => value + 1) },
           })
           : null,
       ),
@@ -6491,7 +6500,7 @@ export function DevHubPage({ ctx }) {
         onMouseLeave: () => setHomeHover(false),
         onFocus: () => setHomeHover(true),
         onBlur: () => setHomeHover(false),
-        onClick: () => { setTab('flows'); setOpenFlow(null); setHomeNonce((value) => value + 1) },
+        onClick: () => { setTab('flows'); setOpenFlow(null); setActiveFlowId(null); setHomeNonce((value) => value + 1) },
         style: {
           width: 28,
           height: 28,
@@ -6524,6 +6533,7 @@ export function DevHubPage({ ctx }) {
           // 点「工作流」页签也要回到列表，而不是继续停在当前流程详情
           if (next === 'flows') {
             setOpenFlow(null)
+            setActiveFlowId(null)
             setHomeNonce((value) => value + 1)
           }
           setTab(next)
@@ -6584,6 +6594,7 @@ export function DevHubPage({ ctx }) {
           openFlowId: openFlow?.id ?? null,
           openFlowNonce: openFlow?.nonce ?? 0,
           homeNonce,
+          onFlowSelected: (id) => setActiveFlowId(id ?? null),
           onScopeChanged: () => setScopeNonce((value) => value + 1),
         })),
     // 确认弹层：全局只挂一个宿主，任何页签里的 askConfirm 都渲染到这里。
@@ -6605,13 +6616,15 @@ export function DevHubPage({ ctx }) {
         if (next === 'flows') {
           // 和小房子同一条路径：清掉当前流程并回首页列表，而不是停在详情
           setOpenFlow(null)
+          setActiveFlowId(null)
           setHomeNonce((value) => value + 1)
         }
         setTab(next)
       },
-      activeFlowId: openFlow?.id ?? null,
+      activeFlowId: activeFlowId ?? openFlow?.id ?? null,
       onOpenFlow: (id) => {
         if (!id) return
+        setActiveFlowId(id)
         setTab('flows')
         setOpenFlow({ id, nonce: Date.now() })
       },

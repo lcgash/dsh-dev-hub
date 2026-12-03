@@ -1268,7 +1268,7 @@ test('流程页 / 技能页头部常驻「现在管的是哪个库或多库项�
   assert.match(page, /h\(RepoScopeBadge, \{/)
   assert.match(page, /repo: flowList\.repo/)
   assert.match(page, /workspace: flowList\.workspace/)
-  assert.match(page, /setTab\('flows'\); setOpenFlow\(null\); setHomeNonce/)
+  assert.match(page, /setTab\('flows'\); setOpenFlow\(null\); setActiveFlowId\(null\); setHomeNonce/)
   // 切库/新增/初始化/新建多库项目后立刻重取 state，而不是等 10 秒轮询
   assert.match(page, /scopeNonce/)
   assert.match(index, /onScopeChanged: \(\) => setScopeNonce\(/)

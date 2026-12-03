@@ -25,6 +25,8 @@ User-visible changes to **dsh-dev-hub**. Dates are in the author's local time zo
 - Navigation naming and order: the standalone sidebar and plugin tabs now use "Requirements → Workflows → Sessions → Settings"; "Requirement clarification" is shortened to "Requirements" and "Flows" is renamed "Workflows".
 - Sidebar badge semantics: the Workflows badge counts only in-progress/pending flows (completed ones are excluded), explains itself on hover, and hides at zero so it no longer disagrees with the "In progress" count in the top-right.
 - Three-level sidebar navigation: project → Workflows → individual flow entries. Clicking an entry opens that flow's detail; clicking "Workflows" returns to the project's workflow list (same path as the home button: clears the current flow and returns to the home list). Up to eight entries are shown, with a +N hint to open the list.
+- Sidebar selection is mutually exclusive: opening a specific workflow highlights only that entry, not the Workflows group; returning to the list highlights the group only.
+- Sidebar selection now follows the actually open flow: when the panel restores a previously opened flow or a flow is opened from the list/detail, the entry highlights again; switching projects away and back also restores it.
 - The standalone header no longer shows the "All projects · In progress" drawer button; project switching and workflow lists live in the left sidebar, leaving only the home button and guide in the header.
 - The flow detail type is now a direct selector. Converting an existing flow to read-only analysis clears current review/test/submission results and the implementation-design binding; flows with commits are rejected and require a new analysis flow.
 

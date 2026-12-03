@@ -59,8 +59,39 @@ test('侧栏工作流徽标只统计未完成流程，不含已完成', async ()
 test('侧栏三级工作流：点条目打开详情，点工作流回列表', async () => {
   const { readFile } = await import('node:fs/promises')
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
-  assert.match(index, /activeFlowId: openFlow\?\.id \?\? null/)
+  assert.ok(index.includes('activeFlowId: activeFlowId ?? openFlow?.id ?? null'))
   assert.match(index, /onOpenFlow: \(id\) => \{/)
   assert.match(index, /if \(next === 'flows'\) \{[\s\S]{0,120}setOpenFlow\(null\)[\s\S]{0,120}setHomeNonce/)
   assert.match(index, /setOpenFlow\(\{ id, nonce: Date\.now\(\) \}\)/)
+})
+
+test('侧栏选中互斥：打开工作流条目时不再同时选中「工作流」分组', () => {
+  const state = {
+    profile: { repoCards: [{ path: '/tmp/a', name: 'a' }] },
+    repo: { path: '/tmp/a' },
+    items: [{ id: 'flow-1', title: '定位超时根因', status: 'developing' }],
+  }
+  const base = { state, onTab() {}, onSelectTarget() {}, onNewProject() {}, onManageProjects() {}, counts: {} }
+
+  const detail = renderToStaticMarkup(h(StandaloneSidebar, { ...base, tab: 'flows', activeFlowId: 'flow-1' }))
+  assert.equal((detail.match(/aria-current="page"/g) ?? []).length, 1, '同一时刻只允许一个选中项')
+  assert.match(detail, /aria-current="page"[^>]*>[\s\S]{0,320}定位超时根因/)
+  assert.doesNotMatch(detail, /aria-current="page"[^>]*>[\s\S]{0,40}>工作流</)
+
+  const list = renderToStaticMarkup(h(StandaloneSidebar, { ...base, tab: 'flows', activeFlowId: null }))
+  assert.equal((list.match(/aria-current="page"/g) ?? []).length, 1)
+  assert.match(list, /aria-current="page"[^>]*>[\s\S]{0,500}>工作流<\/span>/)
+
+  const clarify = renderToStaticMarkup(h(StandaloneSidebar, { ...base, tab: 'clarify', activeFlowId: 'flow-1' }))
+  assert.equal((clarify.match(/aria-current="page"/g) ?? []).length, 1)
+  assert.match(clarify, /aria-current="page"[^>]*>[\s\S]{0,500}>需求<\/span>/)
+})
+
+test('侧栏选中跟随 Panel 实际流程：切项目/恢复上次流程后仍能高亮', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
+  assert.ok(index.includes('onFlowSelected?.(selected ?? null)'))
+  assert.ok(index.includes('onFlowSelected: (id) => setActiveFlowId(id ?? null)'))
+  assert.ok(index.includes('activeFlowId: activeFlowId ?? openFlow?.id ?? null'))
+  assert.ok(index.includes('setActiveFlowId(null)'), '切项目/回列表必须清掉侧栏选中')
 })

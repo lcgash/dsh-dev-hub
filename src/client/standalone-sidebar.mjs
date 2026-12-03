@@ -62,6 +62,7 @@ function NavRow({ item, active, badge, onClick }) {
 function ChildRow({ item, active, badge, badgeTitle, onClick }) {
   return h('button', {
     type: 'button', onClick,
+    'aria-current': active ? 'page' : undefined,
     ...(badge && badgeTitle ? { title: badgeTitle } : {}),
     style: {
       width: '100%', height: 32, padding: '0 10px', border: 'none', borderRadius: 8,
@@ -85,6 +86,7 @@ function FlowNavRow({ flow, active, onClick }) {
   const title = String(flow?.title ?? flow?.id ?? '未命名流程')
   return h('button', {
     type: 'button', onClick,
+    'aria-current': active ? 'page' : undefined,
     title: `${title}${status ? ` · ${statusText(status)}` : ''}`,
     style: {
       width: '100%', minHeight: 26, padding: '3px 8px', border: 'none', borderRadius: 6,
@@ -167,9 +169,10 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
               : null
             const flows = item.id === 'flows' ? (state?.items ?? []).filter((flow) => flow?.id) : []
             const shownFlows = flows.slice(0, 8)
+            const childActive = tab === item.id && !(item.id === 'flows' && activeFlowId)
             return h('div', { key: item.id },
               h(ChildRow, {
-                item, active: tab === item.id,
+                item, active: childActive,
                 badge, badgeTitle,
                 onClick: () => onTab(item.id),
               }),
@@ -187,7 +190,7 @@ export function StandaloneSidebar({ state, tab, onTab, onSelectTarget, onNewProj
                   shownFlows.map((flow) => h(FlowNavRow, {
                     key: flow.id,
                     flow,
-                    active: activeFlowId === flow.id,
+                    active: tab === 'flows' && activeFlowId === flow.id,
                     onClick: () => onOpenFlow?.(flow.id),
                   })),
                   flows.length > shownFlows.length
