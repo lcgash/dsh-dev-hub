@@ -676,6 +676,17 @@ async function hostSessionStates(ctx, items) {
       const external = await claudeLiveState(item.session.id)
       if (!external) return row
       const status = String(external.status ?? '').toLowerCase()
+      if (external.missing || status === 'missing') {
+        return {
+          ...row,
+          alive: false,
+          external: true,
+          state: 'missing',
+          blocked: false,
+          running: false,
+          reason: 'Claude Code 会话已结束或不存在；可以点「继续开发」重新开启并重新绑定',
+        }
+      }
       const blocked = status === 'blocked'
       return {
         ...row,
@@ -683,7 +694,7 @@ async function hostSessionStates(ctx, items) {
         external: true,
         state: status,
         blocked,
-        running: !blocked && ['running', 'working', 'in_progress'].includes(status),
+        running: !blocked && CLAUDE_ACTIVE_STATES.has(status),
         reason: blocked ? '等待授权/选择，请打开终端处理' : `${item.session.engine} 外部会话（状态由 CLI 提供）`,
       }
     } catch (error) {
@@ -1111,18 +1122,33 @@ async function claudeAgents() {
   return rows
 }
 
-const CLAUDE_ACTIVE_STATES = new Set(['running', 'working', 'in_progress', 'blocked'])
+function findClaudeAgent(agents, id) {
+  const value = String(id ?? '').trim()
+  if (!value) return null
+  const matches = (agents ?? []).filter((entry) => entry.id === value
+    || entry.sessionId === value
+    || String(entry.sessionId ?? '').startsWith(value)
+    || String(entry.id ?? '').startsWith(value))
+  // 同一 sessionId 可能同时有 interactive（终端里打开）和 background（台账里的旧记录）。
+  // 优先 interactive，避免把已经在终端里继续过的会话误判成 blocked。
+  return matches.find((entry) => String(entry.kind ?? '').toLowerCase() === 'interactive')
+    ?? matches.find((entry) => String(entry.state ?? entry.status ?? '').toLowerCase() !== 'blocked')
+    ?? matches[0]
+    ?? null
+}
+
+const CLAUDE_ACTIVE_STATES = new Set(['running', 'working', 'in_progress', 'blocked', 'busy', 'active'])
 
 /** 读一个 Claude 后台会话的实时状态；CLI 不可达时返回 null（调用方不能据此判定已结束）。 */
 async function claudeLiveState(id) {
   if (!id) return null
   try {
     const agents = await claudeAgents()
-    const found = agents.find((entry) => entry.id === id
-      || entry.sessionId === id
-      || String(entry.sessionId ?? '').startsWith(id))
-    if (!found) return null
-    return { engine: 'claude', status: String(found.state ?? ''), cwd: found.cwd, name: found.name }
+    const found = findClaudeAgent(agents, id)
+    // CLI 正常返回但没有这个会话：明确是“已结束/不存在”，不能和“CLI 暂时不可达”混为一谈。
+    // 否则台账会一直保留 blocked/running，界面卡在等待授权，实际终端已经没有会话。
+    if (!found) return { engine: 'claude', status: 'missing', missing: true, cwd: null, name: '' }
+    return { engine: 'claude', status: String(found.state ?? found.status ?? ''), cwd: found.cwd, name: found.name, kind: found.kind ?? '' }
   } catch {
     return null
   }
@@ -1137,17 +1163,22 @@ async function applyClaudeRunning(views, items) {
   for (const row of views.items) {
     const item = claudeItems.find((entry) => entry.id === row.id)
     if (!item) continue
-    const agent = agents.find((entry) => entry.id === item.session.id || entry.sessionId === item.session.id)
-    if (!agent) continue
-    const running = CLAUDE_ACTIVE_STATES.has(String(agent.state ?? '').toLowerCase())
+    const agent = findClaudeAgent(agents, item.session.id)
+    if (!agent) {
+      row.running = false
+      row.externalState = { engine: 'claude', status: 'missing', missing: true, name: '' }
+      continue
+    }
+    const running = CLAUDE_ACTIVE_STATES.has(String(agent.state ?? agent.status ?? '').toLowerCase())
     if (running) {
       row.running = true
       row.attention = attentionOf(views.ctx, item, true)
     }
     row.externalState = {
       engine: 'claude',
-      status: String(agent.state ?? ''),
+      status: String(agent.state ?? agent.status ?? ''),
       name: agent.name ?? '',
+      kind: agent.kind ?? '',
     }
   }
 }
@@ -2322,12 +2353,15 @@ async function createClaudeTty({ repo, item, sessionId }) {
   const found = agents.find((entry) => entry.id === id || entry.sessionId === id || String(entry.sessionId ?? '').startsWith(id))
   if (!found) throw new Error(`Claude Code 会话不存在或已结束：${id}`)
   const fullId = String(found.sessionId ?? found.id ?? id)
+  // `claude attach <id|name>` 认 agents 的短 id / 名字，不接受完整 sessionId；
+  // 传完整 id 会得到 No session matching。展示/台账仍保留完整 id。
+  const attachId = String(found.id ?? found.sessionId ?? id)
   const cwd = String(item?.session?.cwd ?? '').trim() || await workRootOf(repo, item)
   if (!(await exists(cwd))) throw new Error(`会话目录不存在：${cwd}`)
   await ensureClaudeWorkspaceTrust(cwd)
   let child
   if (process.platform === 'win32') {
-    child = spawn(await which('winpty'), ['-c', cwd, bin, 'attach', fullId], {
+    child = spawn(await which('winpty'), ['-c', cwd, bin, 'attach', attachId], {
       cwd, env: process.env, windowsHide: true,
     })
   } else {
@@ -2335,7 +2369,7 @@ async function createClaudeTty({ repo, item, sessionId }) {
     // Python 的 pty.fork 才是真正的 master/slave，再把 master 与 stdio 双向中继。
     const python = await which('python3') ?? await which('python')
     if (!python) throw new Error('站内 PTY 需要 python3（macOS/Linux）；Windows 请安装 winpty。也可以先用「会话记录」查看')
-    child = spawn(python, ['-u', '-c', PTY_BRIDGE_SCRIPT, cwd, '100', '32', bin, 'attach', fullId], {
+    child = spawn(python, ['-u', '-c', PTY_BRIDGE_SCRIPT, cwd, '100', '32', bin, 'attach', attachId], {
       cwd, env: process.env, windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -3025,6 +3059,28 @@ async function findActiveClaudeTranscript(cwd, since) {
         || text.includes(`"cwd":${JSON.stringify(target)}`)
       if (matched) return { path: candidate.path, text }
     } catch { /* ignore */ }
+  }
+  return null
+}
+
+/** 按 Claude session id 精确找 JSONL（评审员会话结束后 agents 里可能已消失，但落盘记录还在）。 */
+async function findClaudeTranscriptById(sessionId) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return null
+  let dirs = []
+  try { dirs = await readdir(CLAUDE_PROJECTS_DIR, { withFileTypes: true }) } catch { return null }
+  for (const dir of dirs) {
+    if (!dir.isDirectory()) continue
+    const folder = join(CLAUDE_PROJECTS_DIR, dir.name)
+    let files = []
+    try { files = await readdir(folder) } catch { continue }
+    const file = files.find((name) => name.endsWith('.jsonl') && name.startsWith(id))
+      ?? files.find((name) => name.endsWith('.jsonl') && name.includes(id))
+    if (!file) continue
+    const path = join(folder, file)
+    try {
+      return { path, text: await readFile(path, 'utf8') }
+    } catch { /* 继续找下一个目录 */ }
   }
   return null
 }
@@ -4161,6 +4217,27 @@ async function designGateFor({ repo, item, profile } = {}) {
   })
 }
 
+/** 给审核员的 diff 证据：只做单仓；虚拟库按成员库读取成本高，保留文件清单让审核员定向读。 */
+async function reviewDiffOf({ item, files }) {
+  const changed = Array.isArray(files?.files) ? files.files : []
+  if (!changed.length || !files?.workRoot) return ''
+  const textFiles = changed
+    .filter((file) => !file.binary)
+    .sort((left, right) => Number(left.inScope === false) - Number(right.inScope === false))
+    .slice(0, 8)
+  const parts = []
+  for (const file of textFiles) {
+    try {
+      const diff = await fileDiff(files.workRoot, { path: file.path, baseline: item.baseline ?? null, maxLines: 120 })
+      if (!diff || diff.binary || !diff.lines?.length) continue
+      const body = diff.lines.map((line) => line.text).join('\n')
+      parts.push(`--- ${file.path}（${diff.mode ?? file.status ?? ''}${diff.truncated ? '，已截断' : ''}）\n${body}`)
+      if (parts.join('\n').length > 18000) break
+    } catch { /* 单个文件 diff 失败不影响评审证据 */ }
+  }
+  return parts.join('\n\n').slice(0, 20000)
+}
+
 async function reviewEvidenceOf({ repo, item, profile }) {
   const files = await collectItemFiles({ repo, item, profile })
   const git = await gitEvidenceOf(repo, item, profile)
@@ -4177,8 +4254,10 @@ async function reviewEvidenceOf({ repo, item, profile }) {
     .map((entry) => `[${entry.id}] ${entry.title}：${entry.rule}`)
     .filter(Boolean)
   const cwd = target ? target.localRoot : await workRootOf(repo, item)
+  const diff = target ? '' : await reviewDiffOf({ item, files })
   return {
     files,
+    diff,
     git,
     workspace,
     report,
@@ -4285,12 +4364,15 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
   // 多个审核员会在几秒内同时上报 sessionId；台账读改写必须串行，否则后写覆盖先写。
   let reviewSessionWrites = Promise.resolve()
   const outcomes = await Promise.allSettled(started.reviewers.map(async (reviewer, index) => {
+    const noToolsReview = reviewEngine === 'claude' && Boolean(evidence.diff)
     const prompt = reviewerPrompt({
       item: saved,
       reviewer,
       repoName: evidence.repoName,
       repoPath: evidence.cwd,
       files: evidence.files,
+      diff: evidence.diff,
+      noTools: noToolsReview,
       report: evidence.report,
       workspace: evidence.workspace,
       constraints: evidence.constraints,
@@ -4311,6 +4393,9 @@ async function runReviewRound({ ctx, repo, item, profile, count }) {
               const value = Number(process.env.DEVHUB_EXTERNAL_REVIEW_TIMEOUT_MS)
               return Number.isFinite(value) && value > 0 ? value : 300000
             })(),
+            // Claude 审核员不再给工具：diff/文件清单/测试事实已随 prompt 提供，
+            // 避免三个会话在仓库里各读 800KB 后 10 分钟不返回。
+            ...(reviewEngine === 'claude' ? { tools: noToolsReview ? '' : 'Read,Grep,Glob' } : {}),
             // Claude stream-json 一拿到 session_id 就回写，UI 可立刻轮询真实 JSONL。
             onStarted: async ({ sessionId }) => {
               if (!sessionId) return
@@ -4915,7 +5000,9 @@ export function createRoutes(ctx) {
             const externalState = await claudeLiveState(freshItem.session.id)
             if (externalState) {
               freshItem.externalState = externalState
-              freshItem.running = ['running', 'working', 'in_progress'].includes(externalState.status.toLowerCase())
+              const status = String(externalState.status ?? '').toLowerCase()
+              freshItem.running = !externalState.missing && status !== 'missing'
+                && CLAUDE_ACTIVE_STATES.has(status)
             }
           }
           // 方案门禁是详情页的只读事实，不写回台账；技术方案文件被改后下一次轮询即可看到
@@ -5805,6 +5892,35 @@ export function createRoutes(ctx) {
           if (!item) throw new Error(`开发项不存在：${body.id}`)
           if (item.workflow?.intent === 'analysis') {
             throw new Error('分析流程是只读排查：不产生提交，结论产出即结束')
+          }
+          if (body.confirmPushed) {
+            const branch = String(item.workflow?.worktree?.branch ?? '').trim()
+            if (!branch) throw new Error('台账没有记录工作区分支，无法确认远端推送')
+            const workRoot = await workRootOf(repo, item)
+            const remoteRef = `refs/heads/${branch}`
+            const remote = await git(workRoot, ['ls-remote', 'origin', remoteRef], { timeout: 60_000 })
+            if (!remote.ok) throw new Error(`读取远端分支失败：${(remote.stderr || remote.stdout).slice(-500)}`)
+            const remoteHash = String(remote.stdout ?? '').trim().split(/\s+/)[0]
+            if (!remoteHash) throw new Error(`远端不存在分支 ${branch}`)
+            const local = await git(workRoot, ['rev-parse', branch], { timeout: 30_000 })
+            const localHash = local.ok ? String(local.stdout ?? '').trim() : ''
+            if (localHash && localHash !== remoteHash) {
+              throw new Error(`远端 ${branch} 与本地分支不一致：本地 ${localHash.slice(0, 9)}，远端 ${remoteHash.slice(0, 9)}`)
+            }
+            item.workflow.submission = {
+              status: 'pushed',
+              branch,
+              commit: remoteHash.slice(0, 9),
+              pushed: true,
+              confirmedFromRemote: true,
+              at: new Date().toISOString(),
+              message: '确认远端分支已推送',
+            }
+            item.workflow.stage = 'done'
+            item.workflow.stageReason = `已确认远端 ${branch} 已推送，流程完成`
+            item.status = 'done'
+            const saved = await saveItem(repo, appendHistory(item, 'submit', `确认远端 ${branch} 已推送（${remoteHash.slice(0, 9)}），流程完成`))
+            return sendJson(res, 200, { ok: true, item: saved, commit: remoteHash.slice(0, 9), branch, pushed: true, confirmedFromRemote: true })
           }
           if (item.workflow.gitRepo === false) {
             throw new Error('这个代码库不是 git 仓库：没有提交/推送环节，跑完本机与环境测试即视为完成')
@@ -6833,13 +6949,23 @@ export function createRoutes(ctx) {
           if (action === 'status') {
             const agents = await claudeAgents()
             const id = String(body.sessionId ?? item.session?.id ?? '').trim()
-            const found = agents.find((entry) => entry.id === id || entry.sessionId === id || String(entry.sessionId ?? '').startsWith(id))
-            return sendJson(res, 200, { ok: true, sessionId: id || null, state: found ? { status: found.state, cwd: found.cwd, name: found.name } : null })
+            const found = findClaudeAgent(agents, id)
+            return sendJson(res, 200, {
+              ok: true,
+              sessionId: id || null,
+              state: found ? { status: found.state ?? found.status, cwd: found.cwd, name: found.name, kind: found.kind ?? '' } : null,
+              // 明确区分“会话已不存在”和“暂时查不到状态”：
+              // 只有 agents 正常返回但没命中时才 missing=true，CLI 报错会落到 400 而不是这里。
+              missing: Boolean(id && !found),
+            })
           }
           if (action === 'logs') {
             const id = String(body.sessionId ?? item.session?.id ?? '').trim()
             if (!id) throw new Error('没有 Claude Code 会话 id')
-            return sendJson(res, 200, { ok: true, sessionId: id, output: await claudeLogs(id) })
+            const agents = await claudeAgents().catch(() => [])
+            const found = findClaudeAgent(agents, id)
+            const fullId = String(found?.sessionId ?? id)
+            return sendJson(res, 200, { ok: true, sessionId: fullId, output: await claudeLogs(fullId) })
           }
           if (action === 'open') {
             const id = String(body.sessionId ?? item.session?.id ?? '').trim()
@@ -6847,42 +6973,110 @@ export function createRoutes(ctx) {
             // 台账里可能只存了 `--bg` 打印的短 id；attach 用完整 sessionId 更稳。
             // 同时先确认会话真的还在，不能打开一个 Claude 的“Resume session”空选择器。
             const agents = await claudeAgents().catch(() => [])
-            const found = agents.find((entry) => entry.id === id
-              || entry.sessionId === id
-              || String(entry.sessionId ?? '').startsWith(id))
+            const found = findClaudeAgent(agents, id)
             if (!found) {
               throw new Error(`Claude Code 会话不存在或已结束：${id}；请在工作站重新开启开发会话后再试`)
             }
+            if (String(found.kind ?? '').toLowerCase() === 'interactive') {
+              throw new Error('Claude Code 会话正在另一个终端中运行，站内 PTY 不能接管；请点「继续开发」新建后台会话，或解绑后在终端继续')
+            }
             const fullId = String(found.sessionId ?? found.id ?? id)
+            // Claude 2.1.x 的 attach/resume 需要完整 sessionId；短 id 会报 No sessions match。
+            const attachId = fullId
             // 会话实际 cwd 优先（虚拟库/独立工作区路径不一定能从 repo 推导出来）
             const sessionCwd = String(item.session?.cwd ?? '').trim()
             const openRoot = sessionCwd && await exists(sessionCwd) ? sessionCwd : root
-            await openClaudeTerminal(openRoot, fullId)
+            await openClaudeTerminal(openRoot, attachId)
             if (item.session && item.session.id !== fullId) {
               item.session = { ...item.session, id: fullId, updatedAt: new Date().toISOString() }
               await saveItem(repo, item)
             }
             return sendJson(res, 200, { ok: true, sessionId: fullId })
           }
+          if (action === 'reconnect') {
+            // 本地终端里手动 --resume/attach 的会话，其 id 可能和台账里绑定的旧 id 不同。
+            // 按工作区目录找“最像用户在用的”会话，显式重绑，不猜文本内容。
+            const agents = await claudeAgents().catch(() => [])
+            const candidates = agents
+              .filter((entry) => String(entry.cwd ?? '') === String(root))
+              .sort((a, b) => Number(b.startedAt ?? 0) - Number(a.startedAt ?? 0))
+            const active = candidates.filter((entry) => {
+              const status = String(entry.state ?? entry.status ?? '').toLowerCase()
+              return entry.kind === 'interactive' || CLAUDE_ACTIVE_STATES.has(status)
+            })
+            const interactive = active.filter((entry) => entry.kind === 'interactive')
+            const picked = interactive[0] ?? active[0] ?? candidates[0] ?? null
+            if (!picked) throw new Error('没有找到这个工作区的 Claude 会话；请点「继续开发」新建一条')
+            const fullId = String(picked.sessionId ?? picked.id).trim()
+            const oldId = String(item.session?.id ?? '').trim()
+            item.session = {
+              ...(item.session ?? {}),
+              id: fullId,
+              engine: 'claude',
+              external: true,
+              cwd: root,
+              boundAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            }
+            item.workflow = { ...(item.workflow ?? {}), engine: 'claude' }
+            const saved = await saveItem(repo, appendHistory(item, 'session', `已重新绑定终端中的 Claude Code 会话：${oldId || '无'} → ${fullId}`))
+            return sendJson(res, 200, {
+              ok: true,
+              sessionId: fullId,
+              item: saved,
+              previousSessionId: oldId || null,
+              state: String(picked.state ?? picked.status ?? ''),
+              kind: picked.kind ?? '',
+            })
+          }
           if (action === 'send') {
             const id = String(body.sessionId ?? item.session?.id ?? '').trim()
             if (!id) throw new Error('没有 Claude Code 会话 id')
             const agents = await claudeAgents().catch(() => [])
-            const current = agents.find((entry) => entry.id === id || entry.sessionId === id)
+            const current = findClaudeAgent(agents, id)
+            if (current && String(current.kind ?? '').toLowerCase() === 'interactive') {
+              throw new Error('Claude Code 会话正在另一个终端中运行，不能从站内继续；请在该终端完成，或点「继续开发」新建后台会话')
+            }
+            // 会话已经不在了：不要 resume 一个空 id（Claude 会报 No session matching）。
+            // 自动新建一条后台会话，继续把这句话发出去，并把台账重绑到新 id。
+            const missing = !current
             if (current && ['blocked'].includes(String(current.state ?? '').toLowerCase()) && body.force !== true) {
               throw new Error(`Claude Code 正在等待${current.waitingFor ? `「${current.waitingFor}」` : '授权/选择'}，请在终端处理后再继续`)
             }
-            const result = await runClaudeBackground(root, body.prompt, {
-              resumeId: id,
-              permissionMode: projectAutomation(profile, repo).claudePermissionMode,
-            }).catch((error) => { throw claudeLaunchError(error, root) })
+            let result
+            let restartedForMissingSession = missing
+            try {
+              result = await runClaudeBackground(root, body.prompt, {
+                ...(missing ? {} : { resumeId: String(current?.sessionId ?? id) }),
+                permissionMode: projectAutomation(profile, repo).claudePermissionMode,
+              })
+            } catch (error) {
+              // 后台会话被 Claude 清理/过期：resume 会报 No sessions match。
+              // 不要停在错误里，直接用同一 prompt 新建一条并重绑，流程继续。
+              if (!missing && /No sessions? match|No conversation found|running in another terminal/i.test(String(error?.message ?? error))) {
+                result = await runClaudeBackground(root, body.prompt, {
+                  permissionMode: projectAutomation(profile, repo).claudePermissionMode,
+                })
+                restartedForMissingSession = true
+              } else {
+                throw claudeLaunchError(error, root)
+              }
+            }
             const nextId = result.id || id
-            if (nextId !== id) {
-              // Claude 在 blocked 状态下 --resume 可能 fork 出一个新会话；必须把台账重新绑定到实际工作的那个 id
+            if (restartedForMissingSession || nextId !== id) {
+              // 原会话失联（missing）或 blocked resume 可能 fork 出新会话：都把台账重新绑定到实际工作的 id
               item.session = { id: nextId, engine: 'claude', external: true, cwd: root, at: new Date().toISOString() }
               item.workflow = { ...(item.workflow ?? {}), engine: 'claude' }
-              const saved = await saveItem(repo, appendHistory(item, 'session', `Claude Code 会话已切换：${id} → ${nextId}`))
-              return sendJson(res, 200, { ok: true, sessionId: nextId, item: saved, output: result.output })
+              const saved = await saveItem(repo, appendHistory(item, 'session', restartedForMissingSession
+                ? `Claude Code 原会话已结束（${id}），已新建并重绑：${nextId}`
+                : `Claude Code 会话已切换：${id} → ${nextId}`))
+              return sendJson(res, 200, {
+                ok: true,
+                sessionId: nextId,
+                item: saved,
+                output: result.output,
+                ...(restartedForMissingSession ? { restarted: true, previousSessionId: id } : {}),
+              })
             }
             return sendJson(res, 200, { ok: true, sessionId: nextId, output: result.output })
           }
@@ -7960,7 +8154,11 @@ export function createRoutes(ctx) {
           }
           const root = await workRootOf(repo, item)
           const since = Date.parse(reviewer.dispatchedAt ?? item.workflow?.review?.dispatchedAt ?? '') || 0
-          const found = await findActiveClaudeTranscript(root, since)
+          // 审核员自己的 sessionId 优先：三个评审并发时“最近一个 JSONL”会互相串，
+          // 也可能在 agents 列表里已经消失，但落盘文件仍在。
+          const found = reviewer.sessionId
+            ? await findClaudeTranscriptById(reviewer.sessionId)
+            : await findActiveClaudeTranscript(root, since)
           if (!found) {
             return sendJson(res, 200, {
               ok: true, found: false, supported: true,
@@ -8133,7 +8331,7 @@ export function createRoutes(ctx) {
             } catch (error) {
               stateError = `无法读取 Claude Code 会话状态：${String(error?.message ?? error)}`
             }
-            const active = ['running', 'working', 'in_progress'].includes(String(state?.status ?? '').toLowerCase())
+            const active = ['running', 'working', 'in_progress', 'busy', 'active'].includes(String(state?.status ?? '').toLowerCase())
             // 终端 logs 是 TUI 快照（会被清屏/光标序列污染），不能当对话读；
             // 优先读 Claude Code 自己落盘的 JSONL，拿不到才明确说明原因。
             let transcript

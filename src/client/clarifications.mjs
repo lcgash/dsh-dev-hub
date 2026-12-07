@@ -152,10 +152,9 @@ function ClarificationCard({ card, onOpen, onOpenFlow, onDelete }) {
         h('div', { style: styles.spacer }),
         h(Button, {
           primary: true,
-          disabled: card.busy,
           onClick: () => (card.flowId ? onOpenFlow?.(card.flowId) : onOpen?.(card.id)),
           style: { height: 30, padding: '0 12px', fontSize: T.font.sm, minWidth: 96, flex: '0 0 auto' },
-          children: card.busy ? '处理中…' : (card.flowId ? '查看流程' : (card.hasPlan ? '确认计划' : '继续澄清')),
+          children: card.busy ? (card.flowId ? '查看流程' : '查看澄清') : (card.flowId ? '查看流程' : (card.hasPlan ? '确认计划' : '继续澄清')),
         }),
       ),
     ),

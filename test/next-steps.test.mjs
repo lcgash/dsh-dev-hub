@@ -324,3 +324,27 @@ test('会话等待授权：下一步只给“先处理授权”，不再建议�
   assert.match(blocked.steps[0].title, /授权/)
   assert.ok(!blocked.steps.some((step) => ['start-review', 'rework', 'local-test', 'env-test'].includes(step.action)))
 })
+
+test('外部会话已不存在：下一步给「重新开启并继续」，不再建议等待授权', () => {
+  const stale = flow({
+    status: 'developing',
+    session: { id: 's1', engine: 'claude' },
+    externalState: { engine: 'claude', status: 'missing', missing: true },
+    workflow: {
+      stage: 'develop',
+      tests: { local: { status: 'not_run' }, environment: { status: 'not_run' } },
+    },
+  })
+  const summary = describeFlow(stale, {
+    sessionId: 's1', running: false, state: 'missing', alive: false, blocked: false,
+  })
+  assert.equal(summary.session.missing, true)
+  assert.equal(summary.session.blocked, false)
+  const next = suggestNextSteps(stale, {
+    sessionId: 's1', running: false, state: 'missing', alive: false, blocked: false,
+  })
+  const step = next.steps.find((entry) => entry.action === 'launch')
+  assert.match(step.title, /重新开启并继续/)
+  assert.doesNotMatch(step.title, /授权/)
+  assert.match(step.hint, /台账、计划与历史都不会丢/)
+})

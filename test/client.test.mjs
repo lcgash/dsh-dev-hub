@@ -1735,7 +1735,7 @@ test('开发报告：详情新增「报告」页签，ReportView 只在报告页
   // 顶栏顺序与高度：继续推进（主）→ 预览报告 → ⋯ 更多；三者同高 32
   const headerStart = index.indexOf('// 顶栏操作从主到次')
   // 顶栏新增了「上次评审失败原因」内联提示，切片长度跟着放宽（顺序断言不变）
-  const headerActions = index.slice(headerStart, headerStart + 5200)
+  const headerActions = index.slice(headerStart, headerStart + 7600)
   const primaryAt = headerActions.indexOf("'继续推进'")
   const previewAt = headerActions.indexOf("children: '预览报告'")
   const moreAt = headerActions.indexOf('h(HeaderMenu')
@@ -2458,8 +2458,13 @@ test('Claude resume fork：新会话 id 必须重新绑定到台账', async () =
   const { readFile } = await import('node:fs/promises')
   const host = await readFile(new URL('../src/index.mjs', import.meta.url), 'utf8')
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
-  assert.match(host, /if \(nextId !== id\)/)
+  assert.match(host, /if \(restartedForMissingSession \|\| nextId !== id\)/)
   assert.match(host, /Claude Code 会话已切换/)
+  assert.match(host, /status: 'missing', missing: true/)
+  assert.match(host, /action === 'reconnect'/)
+  assert.match(host, /已重新绑定终端中的 Claude Code 会话/)
+  assert.match(host, /restarted: true/)
+  assert.match(host, /resumeId: String\(current\?\.sessionId \?\? id\)/)
   assert.match(index, /if \(body\?\.item\) \{ setDraft\(body\.item\)/)
 })
 
@@ -2650,4 +2655,19 @@ test('流程产出预览：Markdown 文件用 MarkdownView 渲染，其它文本
   const markdownCondition = "/\\.(md|markdown)$/i.test(String(artifactPreview.label"
   assert.ok(index.includes(markdownCondition))
   assert.match(index, /h\(MarkdownView, \{ text: String\(artifactPreview\.content/)
+})
+
+test('Claude 会话失联：明确结束态，提供继续开发并自动重绑', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
+  assert.ok(index.includes("const externalMissing = String(draft.externalState?.status ?? '').toLowerCase() === 'missing'"))
+  assert.match(index, /开发会话已结束/)
+  assert.match(index, /继续开发（重新开启会话）/)
+  assert.match(index, /原开发会话已结束，已自动新建并继续/)
+  assert.match(index, /const staleSession = String\(item\?\.externalState\?\.status \?\? ''\)\.toLowerCase\(\) === 'missing'/)
+  // 失联时不能再用 send/resume，必须开新会话
+  assert.match(index, /const continueExisting = Boolean\(previous\) && !fresh && !staleSession/)
+  assert.match(index, /onReconnectSession/)
+  assert.match(index, /绑定终端里的会话/)
+  assert.match(index, /已重新绑定 Claude Code 会话/)
 })

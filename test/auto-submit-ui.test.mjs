@@ -6,7 +6,7 @@ test('顶栏「提交并推送」是实际操作：自动取变更、生成提�
   const index = await readFile(new URL('../src/client/index.mjs', import.meta.url), 'utf8')
   // advanceVerify 的 submit 阶段直接调用自动提交，而不是 setTab('test')
   assert.match(index, /submitCode\(\{ auto: true \}\)/)
-  assert.match(index, /async function submitCode\(\{ pushOnly = false, auto = false \} = \{\}\)/)
+  assert.match(index, /async function submitCode\(\{ pushOnly = false, auto = false, confirmPushed = false \} = \{\}\)/)
   assert.match(index, /info\.suggestedPaths/)
   assert.match(index, /const prefix = draft\.workflow\?\.intent === 'bug' \? 'fix' : draft\.workflow\?\.intent === 'refactor' \? 'refactor' : 'feat'/)
   assert.match(index, /没有新的改动：尝试推送当前已提交的 HEAD/)

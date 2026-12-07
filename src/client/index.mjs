@@ -690,7 +690,7 @@ function fileRepoOf(file) {
   return String(file?.repoName ?? (file?.repo ? repoBaseName(file.repo) : ''))
 }
 
-export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', pendingQuestions = [], pendingApprovals = [], onPendingRefresh, onBack, onSaved, onContext, onLaunch, session, onOpenSession, onUnbindSession, onDeleted, onEditingChange }) {
+export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', pendingQuestions = [], pendingApprovals = [], onPendingRefresh, onBack, onSaved, onContext, onLaunch, session, onOpenSession, onUnbindSession, onReconnectSession, onDeleted, onEditingChange }) {
   const [draft, setDraft] = useState(item)
   const [busy, setBusy] = useState(false)
   // 开启/继续/更换开发会话：建会话、发 Context Pack、绑定都要几秒，期间按钮必须锁住并转圈，
@@ -931,10 +931,14 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
   const statusLabelText = STATUS_LABELS[draft.status] ?? draft.status
   // 流程已完成：外部 CLI 遗留的 blocked 状态只是历史，不再阻塞按钮/恐吓用户
   const flowDone = draft.status === 'done' || stage === 'done'
+  // Claude 后台会话在 CLI 里已经查不到：明确“已结束/失联”，不再当成等待授权
+  const externalMissing = String(draft.externalState?.status ?? '').toLowerCase() === 'missing'
+  const externalInteractive = String(draft.externalState?.kind ?? '').toLowerCase() === 'interactive'
+  const externalBlocked = String(draft.externalState?.status ?? '').toLowerCase() === 'blocked' && !flowDone
   const showStageTag = stageLabelText !== statusLabelText
   // 会话正在跑时当前这步还没完：主按钮不应再给「继续推进」（否则会重复排队一次推进）
   const sessionRunning = Boolean(draft.session?.id)
-    && draft.externalState?.status !== 'blocked'
+    && !externalBlocked && !externalMissing
     && (Boolean(session?.running) || Boolean(draft.running))
   const reviewAction = advance.action === 'dispatch' || advance.action === 'retry'
   const questions = workflow.questions ?? []
@@ -1295,7 +1299,11 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
           body: JSON.stringify({ id: draft.id, action: 'send', sessionId, prompt: text }),
         })
         if (body?.item) { setDraft(body.item); onSaved?.(body.item) }
-        return { sent: Boolean(body?.sessionId || sessionId), sessionId: body?.sessionId ?? sessionId }
+        return {
+          sent: Boolean(body?.sessionId || sessionId),
+          sessionId: body?.sessionId ?? sessionId,
+          restarted: Boolean(body?.restarted),
+        }
       } catch (error) {
         return { sent: false, reason: errorText(error) }
       }
@@ -1312,6 +1320,11 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       setError('还没有可用的开发会话：先开启开发会话，再把纠偏意见发回去返工')
       return
     }
+    if (externalMissing) {
+      setNotice('开发会话已结束，正在用完整上下文重新开启；返工意见会随 Context Pack 一起带上')
+      onLaunch?.(draft.id)
+      return
+    }
     if (session?.running) {
       setNotice('开发会话正在工作：等它空闲后再提交纠偏意见')
       return
@@ -1326,6 +1339,11 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       '',
       ...(lines.length ? [lines.join('\n\n')] : ['审核员未给出具体意见，请先读取评审页的结论与发现。']),
     ].join('\n')
+    if (externalInteractive) {
+      setNotice('开发会话在另一个终端中运行，正在新建后台会话并带上纠偏意见')
+      await onLaunch?.(draft.id, { fresh: true, prompt })
+      return
+    }
     setBusy(true); setError(''); setNotice(''); setAdvanceError('')
     try {
       const result = await sendToDeveloperSession(boundId, prompt)
@@ -1358,6 +1376,11 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     if (busy) return
     const boundId = draft.session?.id
     if (!boundId) { onLaunch?.(draft.id); return }
+    if (externalMissing) {
+      setNotice('分析会话已结束，正在重新开启并继续')
+      onLaunch?.(draft.id)
+      return
+    }
     if (sessionRunning) {
       setNotice('分析会话还在工作，等当前这步结束再继续')
       return
@@ -1366,7 +1389,9 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     try {
       const result = await sendToDeveloperSession(boundId, '继续完成只读分析：把剩余结论、证据与任务更新回写，不修改仓库文件，不进入评审/测试/提交。')
       if (!result.sent) throw new Error(result.reason ?? '发送失败')
-      setNotice('已让分析会话继续；完成后任务会自动结项')
+      setNotice(result.restarted
+        ? `原分析会话已结束，已自动新建并继续（${result.sessionId}）；完成后任务会自动结项`
+        : '已让分析会话继续；完成后任务会自动结项')
     } catch (err) {
       setError(errorText(err))
     } finally { setBusy(false) }
@@ -1385,7 +1410,12 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     if (advance.action === 'wait') return
     const boundId = draft.session?.id
     if (!boundId) { onLaunch?.(draft.id); return }
-    if (draft.externalState?.status === 'blocked') {
+    if (externalMissing) {
+      setNotice('开发会话已结束，正在重新开启并继续')
+      onLaunch?.(draft.id)
+      return
+    }
+    if (externalBlocked) {
       setNotice('Claude Code 正在等待授权/选择：已打开会话控制台，处理后回来继续')
       onOpenSession?.(boundId)
       return
@@ -1400,7 +1430,9 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       const result = await sendToDeveloperSession(boundId, continuePrompt(describeFlow(draft, session)))
       if (!result.sent) throw new Error(result.reason ?? '发送失败')
       setAdvanceError('')
-      setNotice(`已让开发会话继续推进（${boundId}）；进度与结果看下方「关联会话」。`)
+      setNotice(result.restarted
+        ? `原开发会话已结束，已自动新建并继续（${result.sessionId}）；进度与结果看下方「关联会话」。`
+        : `已让开发会话继续推进（${boundId}）；进度与结果看下方「关联会话」。`)
     } catch (err) {
       setError(`${errorText(err)}（会话可能已归档；需要从零开始时用「更多 → 换一条开发会话」）`)
     } finally { setBusy(false) }
@@ -1562,9 +1594,14 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       const next = {}
       await Promise.all(reviewers.map(async (reviewer) => {
         try {
-          const body = reviewer.sessionId
-            ? await api(`${API.sessionLog}?itemId=${encodeURIComponent(draft.id)}&sessionId=${encodeURIComponent(reviewer.sessionId)}&limit=16`)
-            : await api(`${API.reviewTranscript}?id=${encodeURIComponent(draft.id)}&reviewerId=${encodeURIComponent(reviewer.id)}`)
+          // 外部 Claude 审核员走 reviewTranscript（读 Claude 项目 JSONL），不能走 DSH sessionLog：
+          // 即使 has sessionId，那也是 Claude CLI 的 id，不在 DSH 的 session 目录里。
+          const useClaudeTranscript = Boolean(reviewer.external && reviewer.engine === 'claude')
+          const body = useClaudeTranscript
+            ? await api(`${API.reviewTranscript}?id=${encodeURIComponent(draft.id)}&reviewerId=${encodeURIComponent(reviewer.id)}`)
+            : reviewer.sessionId
+              ? await api(`${API.sessionLog}?itemId=${encodeURIComponent(draft.id)}&sessionId=${encodeURIComponent(reviewer.sessionId)}&limit=16`)
+              : await api(`${API.reviewTranscript}?id=${encodeURIComponent(draft.id)}&reviewerId=${encodeURIComponent(reviewer.id)}`)
           if (!stop) next[reviewer.id] = {
             alive: body.alive,
             found: body.found,
@@ -1572,9 +1609,10 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
             sessionId: body.sessionId ?? reviewer.sessionId ?? null,
             items: body.items ?? [],
             reason: body.reason ?? null,
+            error: false,
           }
         } catch (err) {
-          if (!stop) next[reviewer.id] = { alive: null, found: false, items: [], reason: errorText(err) }
+          if (!stop) next[reviewer.id] = { alive: null, found: false, items: [], reason: errorText(err), error: true }
         }
       }))
       if (!stop) setReviewerProgress(next)
@@ -1814,13 +1852,28 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     }
   }
 
-  async function submitCode({ pushOnly = false, auto = false } = {}) {
+  async function tryConfirmRemotePush() {
+    if (draft.workflow?.submission?.commit) return false
+    try {
+      const body = await api(API.submit, { method: 'POST', body: JSON.stringify({ id: draft.id, confirmPushed: true }) })
+      if (!body.ok) return false
+      if (body.item) { setDraft(body.item); onSaved?.(body.item) }
+      setSubmitResult([`已确认远端分支 ${body.branch ?? ''} 已推送：${body.commit ?? ''}`])
+      setNotice('已确认远端已推送，流程完成')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function submitCode({ pushOnly = false, auto = false, confirmPushed = false } = {}) {
     let paths = selectedPaths
     let message = commitMessage
     let mode = branchMode
     let name = branchName.trim()
-    if (!pushOnly && !(await runPendingChecksBeforeSubmit())) return
+    if (!confirmPushed && !pushOnly && !(await runPendingChecksBeforeSubmit())) return
     if (auto && !pushOnly) {
+      if (!confirmPushed && await tryConfirmRemotePush()) return
       // 自动化提交：按当前变更自动选文件、生成提交信息、当前分支直接 push，不弹确认
       if (busy) return
       setBusy(true); setError(''); setNotice('')
@@ -1878,8 +1931,15 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
         branchMode: mode,
         branchName: name,
         pushOnly,
+        ...(confirmPushed ? { confirmPushed: true } : {}),
       })
       if (body.item) { setDraft(body.item); onSaved(body.item) }
+      if (confirmPushed) {
+        setSubmitResult([`已确认远端分支 ${body.branch ?? ''} 已推送：${body.commit ?? ''}`])
+        setChanges(null)
+        setNotice('已确认远端已推送，流程完成')
+        return
+      }
       const repoResults = Array.isArray(body.repos)
         ? body.repos
         : (Array.isArray(body.item?.workflow?.submission?.repos) ? body.item.workflow.submission.repos : [])
@@ -3525,16 +3585,21 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
     const items = (progress.items ?? []).filter((item) => item && (item.kind === 'assistant' || item.kind === 'tool'))
     const lastAssistant = [...items].reverse().find((item) => item.kind === 'assistant')
     const runningTool = [...items].reverse().find((item) => item.kind === 'tool' && item.status === 'running')
-    const statusText = progress.reason
+    // reviewTranscript 的 reason 用于“还没落盘/刚启动”这类提示，不是错误；
+    // 只有请求异常（error=true）或明确 alive=false 才算失败/结束。
+    const failed = Boolean(progress.error)
+    const statusText = failed
       ? `读取审核会话失败：${progress.reason}`
       : progress.alive === false
         ? '审核会话已结束；如果结论没有回写，可重置本轮后重试'
-        : runningTool
-          ? `正在执行：${runningTool.name || 'tool'}${runningTool.brief ? ` · ${runningTool.brief}` : ''}`
-          : lastAssistant
-            ? '已收到审核员的最新输出'
-            : '审核会话已启动，等待第一条输出…'
-    const dead = Boolean(progress.reason) || progress.alive === false
+        : progress.found === false
+          ? '等待审核会话落盘…'
+          : runningTool
+            ? `正在执行：${runningTool.name || 'tool'}${runningTool.brief ? ` · ${runningTool.brief}` : ''}`
+            : lastAssistant
+              ? '已收到审核员的最新输出'
+              : '审核会话已启动，等待第一条输出…'
+    const dead = failed || progress.alive === false
     return h('div', { style: { ...styles.infoCard, marginTop: 6 } },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 } },
         // 会话已经失联/结束时不能再转圈，否则看起来还“在跑”
@@ -3586,12 +3651,14 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
           ? '结论来源：人工记录'
           : (reviewer.sessionId || reviewerProgress[reviewer.id]?.sessionId
             ? (reviewer.status === 'pending'
-              ? h('span', null, '审核会话：', h('span', {
-                role: 'button',
-                title: '打开审核员子会话（运行中可查看它的实际读代码过程）',
-                style: { color: T.brand, cursor: 'pointer' },
-                onClick: () => onOpenSession?.(reviewer.sessionId),
-              }, reviewer.sessionId || reviewerProgress[reviewer.id]?.sessionId))
+              ? (reviewer.external
+                ? h('span', null, '审核会话：', h('span', { style: styles.mono }, reviewer.sessionId || reviewerProgress[reviewer.id]?.sessionId), '（后台一次性会话，实时输出见上方）')
+                : h('span', null, '审核会话：', h('span', {
+                  role: 'button',
+                  title: '打开审核员子会话（运行中可查看它的实际读代码过程）',
+                  style: { color: T.brand, cursor: 'pointer' },
+                  onClick: () => onOpenSession?.(reviewer.sessionId),
+                }, reviewer.sessionId || reviewerProgress[reviewer.id]?.sessionId)))
               : `审核会话：${reviewer.sessionId}（已结束）`)
             : (reviewer.status === 'pending' && reviewer.external
               ? `评审方式：${reviewer.engine === 'claude' ? 'Claude Code' : reviewer.engine === 'codex' ? 'Codex' : reviewer.engine === 'pi' ? 'Pi' : '外部引擎'} 一次性会话（无独立子会话）`
@@ -3855,6 +3922,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
               })()
               : h('div', { style: styles.sectionHint }, '没有未提交的变更。'),
             h('div', { style: { ...styles.row, marginTop: T.gap.xs } },
+              h(Button, { disabled: busy, onClick: () => submitCode({ confirmPushed: true }), children: '确认已推送' }),
               h(Button, { primary: true, disabled: busy, onClick: () => submitCode(), children: busy ? '提交并推送中…' : '提交并推送' }),
               submissionNeedsRetry()
                 ? h(Button, { disabled: busy, onClick: () => submitCode({ pushOnly: true }), children: '重试推送' })
@@ -4138,6 +4206,7 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
         const body = await api(API.dispatch, { method: 'POST', body: JSON.stringify({ id: draft.id, message }) })
         if (body.item) { setDraft(body.item); onSaved?.(body.item) }
         let sentToSession = false
+        let sentRestarted = false
         const targetSession = draft.session?.id
         if ((body.action === 'session' || body.action === 'both') && targetSession) {
           // 会话正在跑时不要排队再塞一条：排队会让本轮更难结束，用户会以为“推进没反应”
@@ -4146,11 +4215,12 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
           } else {
             const sent = await sendToDeveloperSession(targetSession, body.sessionMessage || message)
             sentToSession = Boolean(sent?.sent)
+            sentRestarted = Boolean(sent?.restarted)
           }
         }
         const parts = [body.reply]
         if (body.applied?.length) parts.push(`已更新台账：${body.applied.join('、')}`)
-        if (sentToSession) parts.push('已发到开发会话')
+        if (sentToSession) parts.push(sentRestarted ? '原会话已结束，已新建并绑定后发出' : '已发到开发会话')
         if (body.action === 'session' && !targetSession) parts.push('但还没绑定开发会话')
         parts.push(`（判定：${{ ledger: '补台账', session: '推进开发', both: '台账+开发', none: '无需处理' }[body.action] ?? body.action}${body.engine === 'local' ? ' · 本地规则降级' : ''}）`)
         setAssistLog((current) => [...current, { role: 'assistant', text: parts.filter(Boolean).join('；') }])
@@ -4485,17 +4555,19 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       ? {
           sessionId: boundId,
           boundAt: draft.session?.boundAt ?? null,
-          alive: true,
+          alive: externalMissing ? false : true,
           external: true,
           completed: flowDone,
-          blocked: externalBlocked,
-          state: externalState,
-          running: externalBlocked
+          blocked: externalMissing ? false : externalBlocked,
+          state: externalMissing ? 'missing' : externalState,
+          running: externalMissing || externalBlocked
             ? false
             : (Boolean(draft.running) || externalState === 'working' || externalState === 'running'),
-          reason: externalBlocked
-            ? '等待授权/选择，请打开会话控制台'
-            : (flowDone ? '流程已完成：外部会话状态不再参与推进判断' : `${draft.session.engine} 外部会话（状态由 CLI 提供）`),
+          reason: externalMissing
+            ? 'Claude Code 会话已结束或不存在；可点「继续开发」重新开启并重新绑定'
+            : externalBlocked
+              ? '等待授权/选择，请打开会话控制台'
+              : (flowDone ? '流程已完成：外部会话状态不再参与推进判断' : `${draft.session.engine} 外部会话（状态由 CLI 提供）`),
           lastStage: null,
           turns: null,
         }
@@ -4563,6 +4635,30 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
       boundId && !externalEngine && live?.alive === false && live?.reason
         ? h('div', { style: styles.sectionHint }, `说明：${live.reason}`)
         : null,
+      boundId && !flowDone && externalInteractive
+        ? h('div', { style: styles.warnCard },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontWeight: 600 } }, 'Claude Code 正在另一个终端中运行'),
+            h('span', { style: styles.sectionHint }, '站内 PTY 不能接管交互式会话'),
+            h('div', { style: styles.spacer }),
+            h(Button, {
+              primary: true,
+              style: { height: 26, padding: '0 10px', fontSize: T.font.xs },
+              disabled: busy || Boolean(launchBusy),
+              onClick: () => onLaunch?.(draft.id),
+              children: isAnalysisFlow ? '继续分析（新后台会话）' : '继续开发（新后台会话）',
+            }),
+            onUnbindSession
+              ? h(Button, {
+                style: { height: 26, padding: '0 9px', fontSize: T.font.xs },
+                onClick: () => onUnbindSession(draft.id),
+                children: '解绑这个会话',
+              })
+              : null,
+          ),
+          h('div', { style: { ...styles.smallMuted, marginTop: 4 } },
+            '交互式 Claude 会话只能在它启动的终端里继续；点「继续开发」会新建一个后台会话，并把当前台账/Context 发过去。'))
+        : null,
       boundId && !flowDone && draft.externalState?.status === 'blocked'
         ? h('div', { style: styles.warnCard },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -4570,6 +4666,14 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
             h('div', { style: styles.spacer }),
             onOpenSession
               ? h(Button, { style: { height: 26, padding: '0 9px', fontSize: T.font.xs }, onClick: () => onOpenSession(boundId), children: '打开会话控制台' })
+              : null,
+            onReconnectSession
+              ? h(Button, {
+                style: { height: 26, padding: '0 9px', fontSize: T.font.xs },
+                title: '如果你已经在终端里手动继续了会话，点这里按工作区找到并重新绑定它',
+                onClick: () => onReconnectSession(draft.id),
+                children: '绑定终端里的会话',
+              })
               : null,
             onUnbindSession
               ? h(Button, {
@@ -4582,6 +4686,39 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
           ),
           h('div', { style: { ...styles.smallMuted, marginTop: 4 } },
             '后台会话已暂停，需要你在终端确认权限或回答问题；处理完回到工作站继续推进。'))
+        : null,
+      boundId && !flowDone && externalMissing
+        ? h('div', { style: styles.warnCard },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontWeight: 600 } }, '开发会话已结束'),
+            h('span', { style: styles.sectionHint }, '后台 Claude Code 会话已查不到；继续会新建一条并重新绑定'),
+            h('div', { style: styles.spacer }),
+            h(Button, {
+              primary: true,
+              style: { height: 26, padding: '0 10px', fontSize: T.font.xs },
+              disabled: busy || Boolean(launchBusy),
+              onClick: () => onLaunch?.(draft.id),
+              children: isAnalysisFlow ? '继续分析' : '继续开发',
+            }),
+            onReconnectSession
+              ? h(Button, {
+                style: { height: 26, padding: '0 9px', fontSize: T.font.xs },
+                title: '按工作区找到你终端里正在运行的 Claude 会话并绑定',
+                onClick: () => onReconnectSession(draft.id),
+                children: '使用终端里的会话',
+              })
+              : null,
+            onUnbindSession
+              ? h(Button, {
+                style: { height: 26, padding: '0 9px', fontSize: T.font.xs },
+                title: '只断开追踪；台账、计划、历史与工作区都保留',
+                onClick: () => onUnbindSession(draft.id),
+                children: '解绑这个会话',
+              })
+              : null,
+          ),
+          h('div', { style: { ...styles.smallMuted, marginTop: 4 } },
+            '不是等待授权：原会话进程已经结束。点「继续开发」会新建会话、重新绑定并把当前台账/Context 发过去；也可以先解绑。'))
         : null,
       !boundId
         ? (draft.status === 'done' || stage === 'done'
@@ -4725,9 +4862,11 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
               // 评审 running（pending）时禁用并显示「评审中」；失败/异常时保持可点，再点即重试派发
               // 评审动作即使开发会话还在跑也允许点击：先确认是否接受“可能审到半成品”
               disabled: busy || Boolean(launchBusy) || reviewBusy || (isAnalysisFlow ? false : advance.disabled) || (sessionRunning && !reviewAction),
-              title: !flowDone && draft.externalState?.status === 'blocked'
-                ? 'Claude Code 正在等待授权/选择：点它会话控制台查看/发送'
-                : sessionRunning
+              title: externalMissing && draft.session?.id
+                ? 'Claude Code 会话已结束：点击会新建一条会话并重新绑定，台账与历史保留'
+                : externalBlocked
+                  ? 'Claude Code 正在等待授权/选择：点它会话控制台查看/发送'
+                  : sessionRunning
                   ? (reviewAction ? '开发会话还在运行：点击会先确认是否现在评审' : '开发会话正在工作：等当前这步结束再继续推进')
                   : (advanceHint || undefined),
               onClick: () => {
@@ -4739,7 +4878,8 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
                   return
                 }
                 if (isAnalysisFlow) {
-                  if (draft.session?.id) runLaunch('continue', continueAnalysis)
+                  if (externalMissing && draft.session?.id) runLaunch('open', () => onLaunch?.(draft.id))
+                  else if (draft.session?.id) runLaunch('continue', continueAnalysis)
                   else runLaunch('open', () => onLaunch?.(draft.id))
                   return
                 }
@@ -4752,13 +4892,19 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
                   return
                 }
                 if (advance.action === 'wait') return
+                if (externalMissing && draft.session?.id) {
+                  runLaunch('open', () => onLaunch?.(draft.id))
+                  return
+                }
                 if (draft.session?.id) runLaunch('continue', continueDev)
                 else runLaunch('open', () => onLaunch?.(draft.id))
               },
               children: isAnalysisFlow
                 ? (sessionRunning || launchBusy === 'continue'
                   ? [h(Spinner, { key: 'spin', size: 10, tone: 'accent', style: spinnerOnBrand }), sessionRunning ? '正在分析…' : '继续分析中…']
-                  : (!draft.session?.id ? '开启分析会话' : '继续分析'))
+                  : externalMissing && draft.session?.id
+                    ? '继续分析（重新开启会话）'
+                    : (!draft.session?.id ? '开启分析会话' : '继续分析'))
                 : reviewBusy || launchBusy === 'review'
                 ? [h(Spinner, { key: 'spin', size: 10, tone: 'accent', style: spinnerOnBrand }), '评审中…']
                 : sessionRunning && reviewAction
@@ -4769,7 +4915,9 @@ export function ItemEditor({ item, ctx, repoPath = '', initialTab = 'overview', 
                     ? [h(Spinner, { key: 'spin', size: 10, tone: 'accent', style: spinnerOnBrand }), '正在继续开发会话…']
                     : launchBusy === 'open'
                       ? [h(Spinner, { key: 'spin', size: 10, tone: 'accent', style: spinnerOnBrand }), '正在开启开发会话…']
-                      : !flowDone && draft.externalState?.status === 'blocked'
+                      : externalMissing && draft.session?.id
+                        ? '继续开发（重新开启会话）'
+                        : externalBlocked
                         ? '处理会话授权'
                         : sessionRunning
                         ? [h(Spinner, { key: 'spin', size: 10, tone: 'accent', style: spinnerOnBrand }), '正在开发…']
@@ -5299,12 +5447,71 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
     } : current)
   }
 
+  /**
+   * 用户在本机终端里手动继续过 Claude 会话时，台账里的 id 可能已经对不上。
+   * 按当前流程的工作区目录找终端/后台会话并显式重绑，避免继续盯着一个旧的 blocked 会话。
+   */
+  async function reconnectSession(itemId) {
+    const id = String(itemId ?? '').trim()
+    if (!id) return
+    setError(''); setNotice('')
+    setBusy(true)
+    try {
+      const body = await api(API.claude, { method: 'POST', body: JSON.stringify({ id, action: 'reconnect' }) })
+      if (body?.item) mergeSavedItem(body.item)
+      setNotice(body?.previousSessionId
+        ? `已重新绑定 Claude Code 会话：${body.previousSessionId} → ${body.sessionId}`
+        : `已绑定 Claude Code 会话：${body.sessionId}`)
+      await reload()
+      await loadSessions()
+    } catch (error) {
+      setError(`绑定终端会话失败：${errorText(error)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   /** 打开已绑定的 DSH 会话；壳的 openSession 不存在/报错时明确提示，不假装成功。 */
   async function openSession(sessionId) {
     const id = String(sessionId ?? '').trim()
     const current = state?.selectedItem
     if (!id) { setError('该流程还没有绑定开发会话'); return }
     if (current?.session?.engine === 'claude' && id === current.session.id) {
+      const currentInteractive = String(current.externalState?.kind ?? '').toLowerCase() === 'interactive'
+      if (currentInteractive) {
+        setError('Claude Code 正在另一个终端中运行，站内 PTY 不能接管；请点「继续开发」新建后台会话')
+        return
+      }
+      const currentMissing = String(current.externalState?.status ?? '').toLowerCase() === 'missing'
+      if (currentMissing) {
+        setError('Claude Code 会话已结束，无法再进入；请点「继续开发」重新开启并继续')
+        return
+      }
+      // 进入前先确认会话真的还在：避免打开一个已经结束的终端，只看到 No session matching。
+      try {
+        const status = await api(API.claude, { method: 'POST', body: JSON.stringify({ id: current.id, action: 'status', sessionId: id }) })
+        if (status?.state?.kind === 'interactive') {
+          setState((value) => value?.selectedItem ? { ...value, selectedItem: { ...value.selectedItem, externalState: { ...value.selectedItem.externalState, engine: 'claude', kind: 'interactive', status: 'running' }, running: true } } : value)
+          setError('Claude Code 正在另一个终端中运行，站内 PTY 不能接管；请点「继续开发」新建后台会话')
+          return
+        }
+        if (status?.missing) {
+          setState((value) => value?.selectedItem
+            ? {
+                ...value,
+                selectedItem: {
+                  ...value.selectedItem,
+                  externalState: { engine: 'claude', status: 'missing', missing: true },
+                  running: false,
+                },
+              }
+            : value)
+          setError('Claude Code 会话已结束，无法再进入；请点「继续开发」重新开启并继续')
+          return
+        }
+      } catch {
+        // 状态读不到不等于已结束：仍允许打开会话记录/终端重试
+      }
       // 不调用本机 Terminal.app：Claude Code 的查看/发送在站内控制台完成
       setClaudeConsole({ itemId: current.id, sessionId: id })
       setClaudeView('tty')
@@ -5392,7 +5599,7 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
    * 开启开发会话：已有绑定会话时默认「继续之前的沟通」（发回同一会话，历史/决定还在）；
    * 传 { fresh: true } 则强制新建。
    */
-  async function launchDev(id, { fresh = false, resync = false } = {}) {
+  async function launchDev(id, { fresh = false, resync = false, prompt: overridePrompt = '' } = {}) {
     const item = state?.selectedItem
     const title = item?.title ?? id
     if (!state?.repo?.path) { setError('尚未选择项目'); return }
@@ -5403,7 +5610,9 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
     } catch { /* 读设置失败时按默认 DSH 引擎，不阻断开启 */ }
     const previous = item?.session?.id
     const previousEngine = item?.session?.engine === 'claude' ? 'claude' : 'dsh'
-    const continueExisting = Boolean(previous) && !fresh && engine === previousEngine
+    // 原会话已查不到时不能再用 send/resume：直接开新会话并发送完整 Context Pack
+    const staleSession = String(item?.externalState?.status ?? '').toLowerCase() === 'missing' || String(item?.externalState?.kind ?? '').toLowerCase() === 'interactive'
+    const continueExisting = Boolean(previous) && !fresh && !staleSession && engine === previousEngine
     // resync 来自「更多」里的显式低频按钮，标签已说明后果，不再弹确认。
     if (!resync && !(await askConfirm({
       title: '开启开发会话',
@@ -5418,11 +5627,12 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
         ? await api(API.context, { method: 'POST', body: JSON.stringify({ id }) })
         : await api(API.start, { method: 'POST', body: JSON.stringify({ id }) })
       setState((current) => current ? { ...current, selectedItem: started.item } : current)
-      const prompt = engine === 'claude'
+      const basePrompt = engine === 'claude'
         ? launchClaudePrompt(started.context, started.item ?? item)
         : engine === 'codex' || engine === 'pi'
           ? launchExternalPrompt(started.context, started.item ?? item, engine === 'codex' ? 'Codex' : 'Pi')
           : launchPrompt(started.context, started.item ?? item)
+      const prompt = overridePrompt ? `${overridePrompt}\n\n${basePrompt}` : basePrompt
       if (engine === 'codex' || engine === 'pi') {
         const body = await api(API.external, {
           method: 'POST',
@@ -5786,6 +5996,7 @@ function Panel({ ctx, onOpenChat, onOpenClarifications, openFlowId = null, openF
           repoPath: state?.repo?.path ?? '',
           onOpenSession: openSession,
           onUnbindSession: unbindSession,
+          onReconnectSession: reconnectSession,
           onEditingChange: setDetailEditing,
           onDeleted: async (id, { worktreeDeleted = false } = {}) => {
             setSelected(null)

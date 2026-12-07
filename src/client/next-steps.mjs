@@ -89,12 +89,21 @@ export function describeFlow(item, session) {
           bound: Boolean(session.sessionId),
           running: Boolean(session.running),
           blocked: Boolean(session.blocked || item?.externalState?.status === 'blocked'),
+          missing: Boolean(session.state === 'missing' || item?.externalState?.status === 'missing'),
           alive: session.alive ?? null,
           turns: session.turns ?? 0,
           lastText: session.lastText ?? '',
           reason: session.reason ?? null,
         }
-      : { id: null, bound: Boolean(item?.session?.id), running: false, blocked: Boolean(item?.externalState?.status === 'blocked'), alive: null, turns: 0 },
+      : {
+          id: null,
+          bound: Boolean(item?.session?.id),
+          running: false,
+          blocked: Boolean(item?.externalState?.status === 'blocked'),
+          missing: Boolean(item?.externalState?.status === 'missing'),
+          alive: null,
+          turns: 0,
+        },
   }
 }
 
@@ -142,6 +151,14 @@ export function suggestNextSteps(item, session) {
       hint: 'Claude Code 正在等待终端确认；处理完回来继续开发，返工/评审/测试都要等这一步',
     })
     return { summary, steps: steps.slice(0, 3) }
+  }
+
+  if (summary.session.missing && summary.session.bound) {
+    steps.unshift({
+      action: 'launch',
+      title: isAnalysis ? '继续分析会话' : '会话已结束，重新开启并继续',
+      hint: '原后台会话已查不到；点这里会新建会话并重新绑定，台账、计划与历史都不会丢',
+    })
   }
 
   if (!summary.session.bound) {

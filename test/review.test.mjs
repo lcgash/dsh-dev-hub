@@ -638,6 +638,10 @@ test('评审可观测性：派发时落 sessionId，pending 轮询 /review，并
   assert.match(index, /setInterval\(load, 3000\)/)
   assert.match(index, /重置本轮/)
   assert.match(index, /API\.sessionLog\}\?itemId=.*sessionId=/)
+  assert.match(index, /useClaudeTranscript/)
+  assert.match(index, /API\.reviewTranscript/)
+  assert.match(host, /findClaudeTranscriptById/)
+  assert.match(host, /findClaudeTranscriptById\(reviewer\.sessionId\)/)
   assert.match(index, /renderReviewerProgress/)
 })
 
@@ -740,4 +744,24 @@ test('staleReviewerFailures：外部审核会话超时后标异常，不再永�
   const failures = staleReviewerFailures(review, { now })
   assert.equal(failures.length, 1)
   assert.match(failures[0].reason, /外部审核会话超过/)
+})
+
+test('reviewerPrompt：无工具评审直接带 diff，不再要求读仓库', () => {
+  const prompt = reviewerPrompt({
+    item: item({ review: null }),
+    reviewer: { id: 'reviewer-1', label: '审核员 1', role: 'direction' },
+    files: {
+      evidenceComplete: true,
+      totals: { files: 1, added: 2, removed: 1 },
+      files: [{ path: 'src/a.js', status: 'modified', added: 2, removed: 1, inScope: true }],
+    },
+    diff: '--- src/a.js（baseline）\n- old line\n+ new line',
+    noTools: true,
+    total: 1,
+  })
+  assert.match(prompt, /不能读取文件/)
+  assert.match(prompt, /【改动 diff/)
+  assert.match(prompt, /\+ new line/)
+  assert.doesNotMatch(prompt, /只读纪律：只允许/)
+  assert.match(prompt, /证据不足/)
 })

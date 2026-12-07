@@ -859,6 +859,8 @@ export function reviewerPrompt({
   repoName = '',
   repoPath = '',
   files = null,
+  diff = '',
+  noTools = false,
   report = null,
   workspace = null,
   constraints = [],
@@ -878,8 +880,16 @@ export function reviewerPrompt({
   lines.push(
     `你是 DevHub 开发工作站的独立审核员 ${order}/${total}（${reviewer?.label ?? role.label}）。你没有参与这次实现，任务是独立判断这次改动能否通过评审。`,
     `审核视角：${role.label} —— ${role.focus}`,
-    '只读纪律：只允许 glob / grep / read / git diff 等只读命令；绝不修改、创建、删除文件，不运行会写盘或改变环境的命令。',
-    '时间有限：先看变更清单与 diff，按验收标准定向读关键文件/调用方；不要从零全仓搜索，也不要重复读同一文件。',
+    ...(noTools
+      ? [
+          '你不能读取文件（本调用没有工具权限）：本次 diff、变更清单、测试与报告已随 prompt 提供，只基于这些证据判断。',
+          '不要编造未提供的文件/调用方；需要额外上下文才能确认时，按“证据不足”给出 fail，并明确缺什么。',
+          '时间盒 3 分钟：直接对照验收标准输出结论，不要反复推演。',
+        ]
+      : [
+          '只读纪律：只允许 glob / grep / read / git diff 等只读命令；绝不修改、创建、删除文件，不运行会写盘或改变环境的命令。',
+          '时间有限：本次 diff 已随 prompt 提供，最多再定向读 4 个关键调用方；不要从零全仓搜索，不要用 Bash，也不要重复读同一文件。',
+        ]),
     '',
     '【流程】',
     `- 开发项：${item.id}`,
@@ -981,6 +991,9 @@ export function reviewerPrompt({
     lines.push('- （未读到改动证据：改动内容请以仓库实际状态为准）')
   }
   lines.push(`- 已确认 scope：${(item.scope ?? []).length ? item.scope.join('、') : '（未限定）'}`)
+  if (diff) {
+    lines.push('', '【改动 diff（已提供；不要声称读过未提供的文件）】', '```diff', str(diff, 20000), '```')
+  }
   if (designGate) {
     lines.push('', '【方案门禁（机器检查，不是最终结论）】')
     lines.push(`- 结论：${designGate.ok ? 'PASS' : 'FAIL'}${designGate.warnings?.length ? `（${designGate.warnings.length} 条提醒）` : ''}`)
@@ -1057,12 +1070,16 @@ export function reviewerPrompt({
     '- 有分支/循环/解析/金额/安全的新逻辑，必须能指出对应测试或明确测试缺口。',
     '',
     '【判定口径】',
-    '1. 自己读代码核对验收标准 A1..An：每条都要能找到实现或说明缺口；只信仓库事实，不信开发者的自述。',
+    noTools
+      ? '1. 只基于提供的 diff/文件清单/测试事实核对验收标准 A1..An；每条都要能找到实现证据或明确缺口；不要猜未提供的代码。'
+      : '1. 自己读代码核对验收标准 A1..An：每条都要能找到实现或说明缺口；只信仓库事实，不信开发者的自述。',
     '2. 只有「没有 blocker/major 问题，且验收标准都有对应实现/测试」时才给 pass；minor 问题可以列出但仍可 pass。',
     '3. 有 blocker/major 问题（方向偏离、实现错误、边界/失败路径缺失、测试没覆盖新增行为、越出 scope、证据不足）→ fail。',
     '4. fail 必须给可执行的纠偏意见：指向文件/行为/缺失的测试，不要只说「建议优化」。',
     '5. 你看不到必要证据（例如没有 diff、文件不存在）时不要猜：按证据不足给 fail 并说明缺什么。',
-    '6. 不要修改任何文件；不要给「看起来差不多」的宽容结论。',
+    noTools
+      ? '6. 不要编造 diff 里没有的代码；证据不足时按 fail，并说明缺哪个文件/行为。'
+      : '6. 不要修改任何文件；不要给「看起来差不多」的宽容结论。',
     '',
     '【输出】只输出一个 JSON 对象，不要解释、不要 Markdown 代码块：',
     '{"verdict":"pass|fail","summary":"一句话结论","findings":[{"severity":"blocker|major|minor","summary":"问题一句话","detail":"影响与建议","file":"相对路径"}],"direction":"方向建议（可选）","evidence":["你实际读过的文件/命令"],"confidence":"high|medium|low"}',

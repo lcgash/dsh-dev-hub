@@ -41,9 +41,16 @@ export function ClaudeTerminal({ itemId, sessionId, onClose, onSwitchConsole }) 
       try {
         const body = await api(`${API.tty}?id=${encodeURIComponent(ttyId)}&after=${sequence}`)
         if (stop) return
+        const incoming = (body.chunks ?? []).map((chunk) => String(chunk.data ?? '')).join('')
         for (const chunk of body.chunks ?? []) {
           term?.write(chunk.data)
           sequence = Math.max(sequence, Number(chunk.seq) || sequence)
+        }
+        if (/No sessions? match|No session matching|No conversation found|running in another terminal|Can't open/i.test(incoming)) {
+          setError('Claude CLI 无法 attach 这个后台会话；会话仍然保留，请改用「会话记录」查看和发送消息。')
+          setStatus('failed')
+          clearInterval(timer)
+          return
         }
         aliveRef.current = Boolean(body.alive)
         if (body.failed) {
@@ -143,7 +150,18 @@ export function ClaudeTerminal({ itemId, sessionId, onClose, onSwitchConsole }) 
         overflow: 'hidden',
       },
     }),
-    error ? h('div', { style: styles.dangerCard }, error) : null,
+    error
+      ? h('div', { style: styles.dangerCard },
+        h('div', null, error),
+        onSwitchConsole
+          ? h(Button, {
+            style: { height: 24, padding: '0 9px', marginTop: 6, fontSize: T.font.xs },
+            onClick: onSwitchConsole,
+            children: '改用会话记录',
+          })
+          : null,
+      )
+      : null,
     h('div', { style: { ...styles.row, gap: 8 } },
       h('span', { style: styles.sectionHint }, '终端直接在站内运行；关闭弹窗会结束这个 PTY（Claude 后台会话仍保留）。'),
       h('div', { style: styles.spacer }),
